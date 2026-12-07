@@ -8,6 +8,7 @@ import (
 	"archive/zip"
 	"bytes"
 	"crypto/sha1"
+	"crypto/sha256"
 	"encoding/hex"
 	"errors"
 	"fmt"
@@ -29,6 +30,7 @@ import (
 	"github.com/forceu/gokapi/internal/logging/serverstats"
 	"github.com/forceu/gokapi/internal/models"
 	"github.com/forceu/gokapi/internal/storage/chunking"
+	"github.com/forceu/gokapi/internal/storage/chunking/chunkcompletion"
 	"github.com/forceu/gokapi/internal/storage/filesystem"
 	"github.com/forceu/gokapi/internal/storage/filesystem/s3filesystem/aws"
 	"github.com/forceu/gokapi/internal/storage/processingstatus"
@@ -53,6 +55,14 @@ var ErrorFileNotFound = errors.New("file not found")
 
 // ErrorInvalidPresign is raised when an invalid presign key has been passed or it has expired
 var ErrorInvalidPresign = errors.New("invalid presign")
+
+// ErrorInvalidSha256 is raised when a client-supplied SHA-256 declaration is not a
+// valid lowercase or uppercase hex string of 32 bytes.
+var ErrorInvalidSha256 = errors.New("invalid sha256 checksum supplied, expected 64 hex characters")
+
+// ErrorSha256Mismatch is raised when the assembled chunk content does not match the
+// SHA-256 checksum declared by the client. The upload is not published in that case.
+var ErrorSha256Mismatch = errors.New("sha256 checksum of uploaded content does not match")
 
 // NewFile creates a new file in the system. Called after an upload from the API has been completed. If a file with the same sha1 hash
 // already exists, it is deduplicated. This function gathers information about the file, creates an ID and saves
@@ -158,21 +168,59 @@ func GetUploadCounts() map[int]int {
 // NewFileFromChunk creates a new file in the system after a chunk upload has fully completed. If a file with the same sha1 hash
 // already exists, it is deduplicated. This function gathers information about the file, creates an ID and saves
 // it into the global configuration.
+//
+// Concurrent or repeated completion requests for the same chunk ID are serialised and idempotent: only the first
+// request finalises the chunk, retries return the result of that attempt without creating additional files.
+// If uploadRequest.ClientSha256 is set, the assembled chunk content is verified against the declared checksum
+// before anything is published; a mismatch deletes the chunk and rejects the upload.
 func NewFileFromChunk(chunkId string, fileHeader chunking.FileHeader, userId int, uploadRequest models.UploadParameters) (models.File, error) {
+	if chunkId == "" {
+		return models.File{}, errors.New("empty chunk id provided")
+	}
+
+	// A previous completion attempt already decided the fate of this chunk, so a
+	// retry must not create another file or reprocess the (possibly deleted) chunk.
+	if result, ok := chunkcompletion.GetResult(chunkId); ok {
+		return result.File, result.Err
+	}
+
+	chunkcompletion.Lock(chunkId)
+	defer chunkcompletion.Unlock(chunkId)
+	if result, ok := chunkcompletion.GetResult(chunkId); ok {
+		return result.File, result.Err
+	}
+
 	file, err := chunking.GetFileByChunkId(chunkId)
 	if err != nil {
+		chunkcompletion.SetResult(chunkId, chunkcompletion.Result{Err: err})
 		return models.File{}, err
 	}
 	defer file.Close()
 	err = validateChunkInfo(file, fileHeader)
 	if err != nil {
 		_ = chunking.DeleteChunk(chunkId)
+		chunkcompletion.SetResult(chunkId, chunkcompletion.Result{Err: err})
 		return models.File{}, err
+	}
+
+	if trimmedChecksum := strings.TrimSpace(uploadRequest.ClientSha256); trimmedChecksum != "" {
+		err = verifyClientSha256(file, trimmedChecksum)
+		if err != nil {
+			_ = chunking.DeleteChunk(chunkId)
+			chunkcompletion.SetResult(chunkId, chunkcompletion.Result{Err: err})
+			return models.File{}, err
+		}
+		_, err = file.Seek(0, io.SeekStart)
+		if err != nil {
+			chunkcompletion.SetResult(chunkId, chunkcompletion.Result{Err: err})
+			return models.File{}, err
+		}
 	}
 
 	processingstatus.Set(chunkId, processingstatus.StatusHashingOrEncrypting, models.File{}, userId, nil)
 	hash, err := getChunkFileHash(file, uploadRequest.IsEndToEndEncrypted)
 	if err != nil {
+		chunkcompletion.SetResult(chunkId, chunkcompletion.Result{Err: err})
 		return models.File{}, err
 	}
 	metaData := createNewMetaData(hash, fileHeader, userId, uploadRequest)
@@ -182,10 +230,12 @@ func NewFileFromChunk(chunkId string, fileHeader chunking.FileHeader, userId int
 			// Duplicate with compatible encryption: the uploaded chunk is redundant
 			err = file.Close()
 			if err != nil {
+				chunkcompletion.SetResult(chunkId, chunkcompletion.Result{Err: err})
 				return models.File{}, err
 			}
 			err = os.Remove(file.Name())
 			if err != nil {
+				chunkcompletion.SetResult(chunkId, chunkcompletion.Result{Err: err})
 				return models.File{}, err
 			}
 		} else {
@@ -199,11 +249,13 @@ func NewFileFromChunk(chunkId string, fileHeader chunking.FileHeader, userId int
 		if !isEncryptionRequested() {
 			_, err = file.Seek(0, io.SeekStart)
 			if err != nil {
+				chunkcompletion.SetResult(chunkId, chunkcompletion.Result{Err: err})
 				return models.File{}, err
 			}
 		} else {
 			tempFile, err := encryptChunkFile(file, &metaData)
 			if err != nil {
+				chunkcompletion.SetResult(chunkId, chunkcompletion.Result{Err: err})
 				return models.File{}, err
 			}
 			fileToMove = tempFile
@@ -221,12 +273,40 @@ func NewFileFromChunk(chunkId string, fileHeader chunking.FileHeader, userId int
 				_ = fileToMove.Close()
 				_ = os.Remove(fileToMove.Name())
 			}
+			chunkcompletion.SetResult(chunkId, chunkcompletion.Result{Err: err})
 			return models.File{}, err
 		}
 	}
 	database.SaveMetaData(metaData)
 	processingstatus.Set(chunkId, processingstatus.StatusFinished, metaData, userId, nil)
+	chunkcompletion.SetResult(chunkId, chunkcompletion.Result{File: metaData})
 	return metaData, nil
+}
+
+// verifyClientSha256 computes the SHA-256 hash of the assembled chunk file and compares it
+// against the client-declared hex checksum. The declaration is case-insensitive and must
+// contain exactly 64 hex characters. The file offset is moved while hashing and has to be
+// reset by the caller if further reads are needed.
+func verifyClientSha256(file *os.File, declared string) error {
+	normalised := strings.ToLower(declared)
+	if len(normalised) != sha256.Size*2 {
+		return ErrorInvalidSha256
+	}
+	expected, err := hex.DecodeString(normalised)
+	if err != nil {
+		return ErrorInvalidSha256
+	}
+	if _, err := file.Seek(0, io.SeekStart); err != nil {
+		return err
+	}
+	hasher := sha256.New()
+	if _, err := io.Copy(hasher, file); err != nil {
+		return err
+	}
+	if !bytes.Equal(hasher.Sum(nil), expected) {
+		return ErrorSha256Mismatch
+	}
+	return nil
 }
 
 // copyEncryptionInfo copies encryption info from an existing file,

@@ -157,12 +157,21 @@ func TestCompleteChunk(t *testing.T) {
 	test.IsNil(t, err)
 	test.IsEqualString(t, string(response), "")
 
+	// Retrying the completion of the same upload must not create another file:
+	// the chunk has been removed, but the stored result is returned idempotently.
+	retryFile, err := CompleteChunk(chunkId, header, 9, config)
+	test.IsNil(t, err)
+	test.IsEqualString(t, retryFile.Id, file.Id)
+	test.IsEqualString(t, retryFile.Name, file.Name)
+
+	// A chunk that was never completed still fails, even after a previous attempt
+	// registered a result for a different ID.
 	data.Set("chunkid", "invalid")
 	w, r = test.GetRecorder("POST", "/uploadComplete", nil, nil, strings.NewReader(data.Encode()))
 	r.Header.Set("Content-type", "application/x-www-form-urlencoded")
-	_, _, _, err = ParseFileHeader(r)
+	invalidChunkId, _, _, err := ParseFileHeader(r)
 	test.IsNil(t, err)
-	_, err = CompleteChunk(chunkId, header, 9, config)
+	_, err = CompleteChunk(invalidChunkId, header, 9, config)
 	test.IsNotNil(t, err)
 }
 

@@ -115,6 +115,7 @@ func ParseFileHeader(r *http.Request) (string, chunking.FileHeader, models.Uploa
 	if err != nil {
 		return "", chunking.FileHeader{}, models.UploadParameters{}, err
 	}
+	config.ClientSha256 = r.PostForm.Get("clientsha256")
 	header, err := chunking.ParseFileHeader(r)
 	if err != nil {
 		return "", chunking.FileHeader{}, models.UploadParameters{}, err

@@ -1061,6 +1061,16 @@ func (p *paramChunkComplete) ParseRequest(r *http.Request) error {
 		}
 	}
 
+	// RequestParser header value "sha256", required: false
+	exists, err = checkHeaderExists(r, "sha256", false, true)
+	if err != nil {
+		return err
+	}
+	p.foundHeaders["sha256"] = exists
+	if exists {
+		p.ClientSha256 = strings.TrimSpace(r.Header.Get("sha256"))
+	}
+
 	return p.ProcessParameter(r)
 }
 
@@ -1217,6 +1227,16 @@ func (p *paramChunkUploadRequestComplete) ParseRequest(r *http.Request) error {
 	p.foundHeaders["apikey"] = exists
 	if exists {
 		p.ApiKey = r.Header.Get("apikey")
+	}
+
+	// RequestParser header value "sha256", required: false
+	exists, err = checkHeaderExists(r, "sha256", false, true)
+	if err != nil {
+		return err
+	}
+	p.foundHeaders["sha256"] = exists
+	if exists {
+		p.ClientSha256 = strings.TrimSpace(r.Header.Get("sha256"))
 	}
 
 	return p.ProcessParameter(r)

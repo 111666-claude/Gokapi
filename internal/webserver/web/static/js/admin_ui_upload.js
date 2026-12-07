@@ -197,7 +197,7 @@ function urlencodeFormData(fd) {
 }
 
 
-function sendChunkComplete(file, done) {
+async function sendChunkComplete(file, done) {
     let uuid = file.upload.uuid;
     let filename = file.name;
     let filesize = file.size;
@@ -222,7 +222,20 @@ function sendChunkComplete(file, done) {
         contenttype = "";
     }
 
-    apiChunkComplete(uuid, filename, filesize, realsize, contenttype, allowedDownloads, expiryDays, password, isE2E, nonblocking)
+    // Only the plaintext admin upload can be integrity-checked: for end-to-end
+    // encrypted uploads the browser hands over ciphertext whose checksum the
+    // server-side plaintext verification cannot match.
+    let clientSha256 = "";
+    if (!isE2E) {
+        try {
+            clientSha256 = await computeFileSha256(file);
+        } catch (error) {
+            console.warn("Unable to compute SHA-256 checksum, uploading without declaration:", error);
+            clientSha256 = "";
+        }
+    }
+
+    apiChunkComplete(uuid, filename, filesize, realsize, contenttype, allowedDownloads, expiryDays, password, isE2E, nonblocking, clientSha256)
         .then(data => {
             done();
             let progressText = document.getElementById(`us-progress-info-${file.upload.uuid}`);

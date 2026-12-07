@@ -2,6 +2,9 @@ package storage
 
 import (
 	"bytes"
+	"crypto/sha256"
+	"encoding/hex"
+	"errors"
 	"fmt"
 	"io"
 	"mime/multipart"
@@ -9,6 +12,7 @@ import (
 	"net/textproto"
 	"os"
 	"strings"
+	"sync"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -20,6 +24,7 @@ import (
 	"github.com/forceu/gokapi/internal/helper"
 	"github.com/forceu/gokapi/internal/models"
 	"github.com/forceu/gokapi/internal/storage/chunking"
+	"github.com/forceu/gokapi/internal/storage/chunking/chunkcompletion"
 	"github.com/forceu/gokapi/internal/storage/filesystem/s3filesystem/aws"
 	"github.com/forceu/gokapi/internal/test"
 	"github.com/forceu/gokapi/internal/test/testconfiguration"
@@ -456,8 +461,197 @@ func TestNewFileFromChunk(t *testing.T) {
 	}
 }
 
-func TestDuplicateFile(t *testing.T) {
+// sha256HexOf returns the lowercase hex SHA-256 checksum of the given content.
+func sha256HexOf(content []byte) string {
+	hasher := sha256.New()
+	hasher.Write(content)
+	return hex.EncodeToString(hasher.Sum(nil))
+}
 
+// createChunkForContent writes a chunk file with the given content and returns
+// a matching header and upload parameters.
+func createChunkForContent(t *testing.T, chunkId string, content []byte) (chunking.FileHeader, models.UploadParameters) {
+	t.Helper()
+	err := os.WriteFile("test/data/chunk-"+chunkId, content, 0600)
+	test.IsNil(t, err)
+	multipartHeader, request := createRawTestFile(content)
+	header := chunking.FileHeader{
+		Filename:    multipartHeader.Filename,
+		ContentType: multipartHeader.Header.Get("Content-Type"),
+		Size:        multipartHeader.Size,
+	}
+	return header, request
+}
+
+func TestNewFileFromChunkClientSha256(t *testing.T) {
+	content := []byte("This is a file for chunk testing purposes")
+	correctChecksum := sha256HexOf(content)
+
+	// A matching checksum publishes the file and removes the temporary chunk.
+	chunkId := helper.GenerateRandomString(15)
+	header, request := createChunkForContent(t, chunkId, content)
+	request.ClientSha256 = correctChecksum
+	file, err := NewFileFromChunk(chunkId, header, 99, request)
+	test.IsNil(t, err)
+	test.IsEqualString(t, file.SHA1, "6cca7a6905774e6d61a77dca3ad7a1f44581d6ab")
+	test.FileDoesNotExist(t, "test/data/chunk-"+chunkId)
+	_, ok := database.GetMetaDataById(file.Id)
+	test.IsEqualBool(t, ok, true)
+	chunkcompletion.Delete(chunkId)
+	_ = os.Remove("test/data/" + file.SHA1)
+
+	// The check is case-insensitive.
+	chunkId = helper.GenerateRandomString(15)
+	header, request = createChunkForContent(t, chunkId, content)
+	request.ClientSha256 = strings.ToUpper(correctChecksum)
+	file, err = NewFileFromChunk(chunkId, header, 99, request)
+	test.IsNil(t, err)
+	test.FileDoesNotExist(t, "test/data/chunk-"+chunkId)
+	chunkcompletion.Delete(chunkId)
+	_ = os.Remove("test/data/" + file.SHA1)
+
+	// A checksum over different content must reject the upload: no metadata is
+	// published and the temporary chunk is released.
+	otherContent := []byte("This is a completely different file!!")
+	wrongChecksum := sha256HexOf(otherContent)
+	chunkId = helper.GenerateRandomString(15)
+	header, request = createChunkForContent(t, chunkId, content)
+	request.ClientSha256 = wrongChecksum
+	_, err = NewFileFromChunk(chunkId, header, 99, request)
+	test.IsNotNil(t, err)
+	test.IsEqualBool(t, errors.Is(err, ErrorSha256Mismatch), true)
+	test.FileDoesNotExist(t, "test/data/chunk-"+chunkId)
+	if _, exists := chunkcompletion.GetResult(chunkId); !exists {
+		t.Fatal("expected the failed completion to be stored for idempotent retries")
+	}
+
+	// A retry of the rejected upload returns the same mismatch error and does not
+	// create any file even though the chunk is already gone.
+	_, err = NewFileFromChunk(chunkId, header, 99, request)
+	test.IsNotNil(t, err)
+	test.IsEqualBool(t, errors.Is(err, ErrorSha256Mismatch), true)
+	chunkcompletion.Delete(chunkId)
+
+	// Malformed checksum declarations are rejected without publishing anything.
+	for _, invalid := range []string{"abc", strings.Repeat("a", 63), strings.Repeat("g", 64), "zz" + strings.Repeat("a", 62)} {
+		chunkId = helper.GenerateRandomString(15)
+		header, request = createChunkForContent(t, chunkId, content)
+		request.ClientSha256 = invalid
+		_, err = NewFileFromChunk(chunkId, header, 99, request)
+		test.IsNotNil(t, err)
+		test.IsEqualBool(t, errors.Is(err, ErrorInvalidSha256), true)
+		test.FileDoesNotExist(t, "test/data/chunk-"+chunkId)
+		chunkcompletion.Delete(chunkId)
+	}
+}
+
+// TestNewFileFromChunkIdempotentRetry verifies that completing the same upload twice
+// does not create two files: the second call returns the result of the first.
+func TestNewFileFromChunkIdempotentRetry(t *testing.T) {
+	content := []byte("This is a file for chunk testing purposes")
+	chunkId := helper.GenerateRandomString(15)
+	header, request := createChunkForContent(t, chunkId, content)
+
+	file, err := NewFileFromChunk(chunkId, header, 99, request)
+	test.IsNil(t, err)
+	test.FileDoesNotExist(t, "test/data/chunk-"+chunkId)
+
+	retryFile, err := NewFileFromChunk(chunkId, header, 99, request)
+	test.IsNil(t, err)
+	test.IsEqualString(t, retryFile.Id, file.Id)
+
+	// Only one metadata entry exists for the returned file.
+	retrieved, ok := database.GetMetaDataById(file.Id)
+	test.IsEqualBool(t, ok, true)
+	test.IsEqual(t, file, retrieved)
+
+	chunkcompletion.Delete(chunkId)
+	_ = os.Remove("test/data/" + file.SHA1)
+}
+
+// TestNewFileFromChunkConcurrentCompletion hammers the same chunk with concurrent
+// completion requests. Exactly one file must be published and every caller must
+// receive that same file instead of an error or a duplicate.
+func TestNewFileFromChunkConcurrentCompletion(t *testing.T) {
+	content := []byte("This is a file for chunk testing purposes")
+	chunkId := helper.GenerateRandomString(15)
+	header, request := createChunkForContent(t, chunkId, content)
+
+	const callers = 12
+	var wg sync.WaitGroup
+	results := make([]models.File, callers)
+	errs := make([]error, callers)
+	start := make(chan struct{})
+	for i := 0; i < callers; i++ {
+		wg.Add(1)
+		go func(index int) {
+			defer wg.Done()
+			<-start
+			results[index], errs[index] = NewFileFromChunk(chunkId, header, 99, request)
+		}(i)
+	}
+	close(start)
+	wg.Wait()
+
+	for i, err := range errs {
+		if err != nil {
+			t.Fatalf("caller %d got unexpected error: %v", i, err)
+		}
+	}
+	firstId := results[0].Id
+	for i, result := range results {
+		if result.Id != firstId {
+			t.Fatalf("caller %d got file id %q, want %q - a duplicate file was created", i, result.Id, firstId)
+		}
+	}
+	if _, ok := database.GetMetaDataById(firstId); !ok {
+		t.Fatal("published file missing from database")
+	}
+	test.FileDoesNotExist(t, "test/data/chunk-"+chunkId)
+
+	chunkcompletion.Delete(chunkId)
+	_ = os.Remove("test/data/" + results[0].SHA1)
+}
+
+// TestSha256TwoChunksSwapped builds one file out of two fixed byte sections and
+// verifies that swapping the section order changes the checksum and is rejected,
+// while the correct ordering passes. This models misaligned chunks on the server.
+func TestSha256TwoChunksSwapped(t *testing.T) {
+	first := bytes.Repeat([]byte("A"), 1024*1024)
+	second := bytes.Repeat([]byte("B"), 1024*1024)
+	correctContent := append(append([]byte{}, first...), second...)
+	swappedContent := append(append([]byte{}, second...), first...)
+	correctChecksum := sha256HexOf(correctContent)
+
+	if sha256HexOf(swappedContent) == correctChecksum {
+		t.Fatal("test setup invalid: swapped content has the same checksum")
+	}
+
+	// Correct ordering passes the client declaration.
+	chunkId := helper.GenerateRandomString(15)
+	header, request := createChunkForContent(t, chunkId, correctContent)
+	request.ClientSha256 = correctChecksum
+	file, err := NewFileFromChunk(chunkId, header, 99, request)
+	test.IsNil(t, err)
+	test.FileDoesNotExist(t, "test/data/chunk-"+chunkId)
+	chunkcompletion.Delete(chunkId)
+	_ = os.Remove("test/data/" + file.SHA1)
+
+	// Swapped ordering fails the same declaration, is not published and the chunk
+	// is released.
+	chunkId = helper.GenerateRandomString(15)
+	header, request = createChunkForContent(t, chunkId, swappedContent)
+	request.ClientSha256 = correctChecksum
+	_, err = NewFileFromChunk(chunkId, header, 99, request)
+	test.IsNotNil(t, err)
+	test.IsEqualBool(t, errors.Is(err, ErrorSha256Mismatch), true)
+	test.FileDoesNotExist(t, "test/data/chunk-"+chunkId)
+	_, stillExists := database.GetMetaDataById(file.Id)
+	test.IsEqualBool(t, stillExists, true)
+	chunkcompletion.Delete(chunkId)
+}
+
+func TestDuplicateFile(t *testing.T) {
 	tempFile, err := createTestFile()
 	file := tempFile.File
 	test.IsNil(t, err)

@@ -196,7 +196,7 @@ async function apiAuthCreate() {
 // /chunk
 
 
-async function apiChunkComplete(uuid, filename, filesize, realsize, contenttype, allowedDownloads, expiryDays, password, isE2E, nonblocking) {
+async function apiChunkComplete(uuid, filename, filesize, realsize, contenttype, allowedDownloads, expiryDays, password, isE2E, nonblocking, sha256) {
     const apiUrl = './api/chunk/complete';
     const reqPerm = 'PERM_UPLOAD';
 
@@ -209,22 +209,29 @@ async function apiChunkComplete(uuid, filename, filesize, realsize, contenttype,
         throw error;
     }
 
+    const headers = {
+        'Content-Type': 'application/json',
+        'apikey': token,
+        'uuid': uuid,
+        'filename': 'base64:' + Base64.encode(filename),
+        'filesize': filesize,
+        'realsize': realsize,
+        'contenttype': contenttype,
+        'allowedDownloads': allowedDownloads,
+        'expiryDays': expiryDays,
+        'password': password,
+        'isE2E': isE2E,
+        'nonblocking': nonblocking
+    };
+    // The SHA-256 declaration is optional: omit it for end-to-end encrypted uploads,
+    // where the browser only knows the ciphertext, or when a checksum is unavailable.
+    if (sha256) {
+        headers['sha256'] = sha256;
+    }
+
     const requestOptions = {
         method: 'POST',
-        headers: {
-            'Content-Type': 'application/json',
-            'apikey': token,
-            'uuid': uuid,
-            'filename': 'base64:' + Base64.encode(filename),
-            'filesize': filesize,
-            'realsize': realsize,
-            'contenttype': contenttype,
-            'allowedDownloads': allowedDownloads,
-            'expiryDays': expiryDays,
-            'password': password,
-            'isE2E': isE2E,
-            'nonblocking': nonblocking
-        },
+        headers: headers,
     };
 
     try {

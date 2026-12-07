@@ -682,6 +682,7 @@ type paramChunkComplete struct {
 	Password           string `header:"password"`
 	IsE2E              bool   `header:"isE2E" unpublished:"true"` // not published in API documentation
 	IsNonBlocking      bool   `header:"nonblocking"`
+	ClientSha256       string `header:"sha256"`
 	UnlimitedDownloads bool
 	UnlimitedTime      bool
 	FileHeader         chunking.FileHeader
@@ -754,6 +755,7 @@ type paramChunkUploadRequestComplete struct {
 	FileSize      int64  `header:"filesize" required:"true"`
 	ContentType   string `header:"contenttype"`
 	IsNonBlocking bool   `header:"nonblocking"`
+	ClientSha256  string `header:"sha256"`
 	ApiKey        string `header:"apikey" unpublished:"true"` // not published in API documentation
 	FileHeader    chunking.FileHeader
 	foundHeaders  map[string]bool

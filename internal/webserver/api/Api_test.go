@@ -2,6 +2,8 @@ package api
 
 import (
 	"bytes"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"io"
 	"mime/multipart"
@@ -11,6 +13,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -19,6 +22,8 @@ import (
 	"github.com/forceu/gokapi/internal/helper"
 	"github.com/forceu/gokapi/internal/models"
 	"github.com/forceu/gokapi/internal/storage"
+	"github.com/forceu/gokapi/internal/storage/chunking"
+	"github.com/forceu/gokapi/internal/storage/chunking/chunkcompletion"
 	"github.com/forceu/gokapi/internal/test"
 	"github.com/forceu/gokapi/internal/test/testconfiguration"
 	"github.com/forceu/gokapi/internal/webserver/ratelimiter"
@@ -1538,19 +1543,188 @@ func TestChunkComplete(t *testing.T) {
 		result.FileInfo.UploadDate <= time.Now().Unix()
 	test.IsEqualBool(t, withinLastTwoSeconds, true)
 
-	// data.Set("filesize", "15")
-
 	w, r = test.GetRecorder("POST", "/api/chunk/complete", nil, []test.Header{
 		{Name: "apikey", Value: apiKey.Id},
 		{Name: "uuid", Value: "tmpupload123"},
 		{Name: "filename", Value: "test.upload"},
 		{Name: "filesize", Value: "15"}}, nil)
 	Process(w, r)
-	test.IsEqualInt(t, w.Code, 400)
-	test.ResponseBodyIs(t, w, `{"Result":"error","ErrorMessage":"chunk file does not exist","ErrorCode":0}`)
+	// The chunk file was removed by the first completion, but a repeated completion of
+	// the same upload is idempotent: the stored result is returned instead of an error
+	// and no second file is published.
+	test.IsEqualInt(t, w.Code, 200)
+	retryResponse, err := io.ReadAll(w.Result().Body)
+	test.IsNil(t, err)
+	retryResult := struct {
+		FileInfo models.FileApiOutput `json:"FileInfo"`
+	}{}
+	err = json.Unmarshal(retryResponse, &retryResult)
+	test.IsNil(t, err)
+	test.IsEqualString(t, retryResult.FileInfo.Id, result.FileInfo.Id)
 
 	defer test.ExpectPanic(t)
 	apiChunkComplete(w, &paramAuthCreate{}, models.User{Id: 7}, apiKey)
+}
+
+// uploadTestChunk writes content to the data directory as a chunk with the given uuid,
+// using the same on-disk layout as /api/chunk/add.
+func uploadTestChunk(t *testing.T, uuid string, content []byte) {
+	t.Helper()
+	dataDir := configuration.Get().DataDir
+	err := os.WriteFile(dataDir+"/chunk-"+uuid, content, 0600)
+	test.IsNil(t, err)
+}
+
+func sha256Hex(content []byte) string {
+	hasher := sha256.New()
+	hasher.Write(content)
+	return hex.EncodeToString(hasher.Sum(nil))
+}
+
+// TestChunkCompleteSha256 verifies the optional client SHA-256 declaration end to end
+// through the HTTP API, including rejection with chunk cleanup and idempotent retries.
+func TestChunkCompleteSha256(t *testing.T) {
+	apiKey := generateNewKey(false, idUser, "", "")
+	apiKey.GrantPermission(models.ApiPermUpload)
+	database.SaveApiKey(apiKey)
+
+	content := []byte("sha256 api test content")
+	correctChecksum := sha256Hex(content)
+	wrongChecksum := sha256Hex([]byte("different content on the wire"))
+
+	// Matching checksum: upload is published.
+	uuid := "sha256ok1234567"
+	uploadTestChunk(t, uuid, content)
+	w, r := test.GetRecorder("POST", "/api/chunk/complete", nil, []test.Header{
+		{Name: "apikey", Value: apiKey.Id},
+		{Name: "uuid", Value: uuid},
+		{Name: "filename", Value: "sha256-ok.dat"},
+		{Name: "filesize", Value: strconv.Itoa(len(content))},
+		{Name: "sha256", Value: strings.ToUpper(correctChecksum)}}, nil)
+	Process(w, r)
+	test.IsEqualInt(t, w.Code, 200)
+	test.IsEqualBool(t, chunking.FileExists(uuid), false)
+	chunkcompletion.Delete(uuid)
+
+	// Mismatching checksum: request is rejected and the temporary chunk is released.
+	uuid = "sha256bad123456"
+	uploadTestChunk(t, uuid, content)
+	w, r = test.GetRecorder("POST", "/api/chunk/complete", nil, []test.Header{
+		{Name: "apikey", Value: apiKey.Id},
+		{Name: "uuid", Value: uuid},
+		{Name: "filename", Value: "sha256-bad.dat"},
+		{Name: "filesize", Value: strconv.Itoa(len(content))},
+		{Name: "sha256", Value: wrongChecksum}}, nil)
+	Process(w, r)
+	test.IsEqualInt(t, w.Code, 400)
+	test.ResponseBodyIs(t, w, `{"Result":"error","ErrorMessage":"`+storage.ErrorSha256Mismatch.Error()+`","ErrorCode":0}`)
+	test.IsEqualBool(t, chunking.FileExists(uuid), false)
+
+	// Retrying the rejected completion returns the same mismatch error without
+	// recreating any chunk or file.
+	w, r = test.GetRecorder("POST", "/api/chunk/complete", nil, []test.Header{
+		{Name: "apikey", Value: apiKey.Id},
+		{Name: "uuid", Value: uuid},
+		{Name: "filename", Value: "sha256-bad.dat"},
+		{Name: "filesize", Value: strconv.Itoa(len(content))},
+		{Name: "sha256", Value: wrongChecksum}}, nil)
+	Process(w, r)
+	test.IsEqualInt(t, w.Code, 400)
+	test.ResponseBodyIs(t, w, `{"Result":"error","ErrorMessage":"`+storage.ErrorSha256Mismatch.Error()+`","ErrorCode":0}`)
+	test.IsEqualBool(t, chunking.FileExists(uuid), false)
+	chunkcompletion.Delete(uuid)
+
+	// Malformed checksum declaration is rejected as invalid user input.
+	uuid = "sha256invalid12"
+	uploadTestChunk(t, uuid, content)
+	w, r = test.GetRecorder("POST", "/api/chunk/complete", nil, []test.Header{
+		{Name: "apikey", Value: apiKey.Id},
+		{Name: "uuid", Value: uuid},
+		{Name: "filename", Value: "sha256-invalid.dat"},
+		{Name: "filesize", Value: strconv.Itoa(len(content))},
+		{Name: "sha256", Value: "not-a-checksum"}}, nil)
+	Process(w, r)
+	test.IsEqualInt(t, w.Code, 400)
+	test.ResponseBodyIs(t, w, `{"Result":"error","ErrorMessage":"`+storage.ErrorInvalidSha256.Error()+`","ErrorCode":0}`)
+	test.IsEqualBool(t, chunking.FileExists(uuid), false)
+	chunkcompletion.Delete(uuid)
+
+	// No declaration at all keeps legacy clients working.
+	uuid = "sha256none12345"
+	uploadTestChunk(t, uuid, content)
+	w, r = test.GetRecorder("POST", "/api/chunk/complete", nil, []test.Header{
+		{Name: "apikey", Value: apiKey.Id},
+		{Name: "uuid", Value: uuid},
+		{Name: "filename", Value: "sha256-none.dat"},
+		{Name: "filesize", Value: strconv.Itoa(len(content))}}, nil)
+	Process(w, r)
+	test.IsEqualInt(t, w.Code, 200)
+	test.IsEqualBool(t, chunking.FileExists(uuid), false)
+	chunkcompletion.Delete(uuid)
+}
+
+// TestChunkCompleteSha256Concurrent fires concurrent completion requests at the same
+// chunk and asserts exactly one file is published and every caller receives the same id.
+func TestChunkCompleteSha256Concurrent(t *testing.T) {
+	apiKey := generateNewKey(false, idUser, "", "")
+	apiKey.GrantPermission(models.ApiPermUpload)
+	database.SaveApiKey(apiKey)
+
+	content := []byte("concurrent sha256 completion content")
+	uuid := "sha256conc12345"
+	uploadTestChunk(t, uuid, content)
+	checksum := sha256Hex(content)
+
+	const callers = 10
+	ids := make([]string, callers)
+	statusCodes := make([]int, callers)
+	var wg sync.WaitGroup
+	start := make(chan struct{})
+	for i := 0; i < callers; i++ {
+		wg.Add(1)
+		go func(index int) {
+			defer wg.Done()
+			<-start
+			w, req := test.GetRecorder("POST", "/api/chunk/complete", nil, []test.Header{
+				{Name: "apikey", Value: apiKey.Id},
+				{Name: "uuid", Value: uuid},
+				{Name: "filename", Value: "concurrent.dat"},
+				{Name: "filesize", Value: strconv.Itoa(len(content))},
+				{Name: "sha256", Value: checksum}}, nil)
+			Process(w, req)
+			statusCodes[index] = w.Code
+			if w.Code == 200 {
+				output := struct {
+					FileInfo models.FileApiOutput `json:"FileInfo"`
+				}{}
+				if json.Unmarshal(w.Body.Bytes(), &output) == nil {
+					ids[index] = output.FileInfo.Id
+				}
+			}
+		}(i)
+	}
+	close(start)
+	wg.Wait()
+
+	firstId := ""
+	for i := 0; i < callers; i++ {
+		if statusCodes[i] != 200 {
+			t.Fatalf("caller %d got status %d, want 200", i, statusCodes[i])
+		}
+		if ids[i] == "" {
+			t.Fatalf("caller %d got empty file id", i)
+		}
+		if firstId == "" {
+			firstId = ids[i]
+		} else if ids[i] != firstId {
+			t.Fatalf("caller %d got file id %q, want %q - duplicate file published", i, ids[i], firstId)
+		}
+	}
+	if _, ok := database.GetMetaDataById(firstId); !ok {
+		t.Fatal("published file missing from database")
+	}
+	test.IsEqualBool(t, chunking.FileExists(uuid), false)
+	chunkcompletion.Delete(uuid)
 }
 
 func TestMinorFunctions(t *testing.T) {

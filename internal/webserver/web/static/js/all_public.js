@@ -37,6 +37,21 @@ function getUuid() {
     return uuid;
 }
 
+// computeFileSha256 returns the lowercase hex SHA-256 checksum of a file, or an
+// empty string when the Web Crypto API is unavailable. Callers treat an empty
+// result as "no declaration", so uploads keep working on older browsers instead
+// of failing hard.
+async function computeFileSha256(file) {
+    if (typeof crypto === "undefined" || !crypto.subtle || typeof crypto.subtle.digest !== "function") {
+        return "";
+    }
+    const buffer = await file.arrayBuffer();
+    const digest = await crypto.subtle.digest("SHA-256", buffer);
+    return Array.from(new Uint8Array(digest))
+        .map(byte => byte.toString(16).padStart(2, "0"))
+        .join("");
+}
+
 
 function formatUnixTimestamp(unixTimestamp) {
     const date = new Date(unixTimestamp * 1000);

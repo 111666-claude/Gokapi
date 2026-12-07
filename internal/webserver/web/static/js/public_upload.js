@@ -506,18 +506,30 @@ async function reserveChunk(elements) {
 }
 
 async function finaliseUpload(file, uuid, elements) {
+    // The server verifies this checksum against the reassembled bytes and rejects
+    // an upload whose chunks were stored out of order or corrupted.
+    let clientSha256 = "";
+    try {
+        clientSha256 = await computeFileSha256(file);
+    } catch (error) {
+        console.warn("Unable to compute SHA-256 checksum, uploading without declaration:", error);
+    }
     await withRetry(async () => {
+        const headers = {
+            uuid,
+            fileRequestId: FILE_REQUEST_ID,
+            filename: encodeFilename(file.name),
+            filesize: file.size,
+            nonblocking: true,
+            contenttype: file.type || "application/octet-stream",
+            apikey: API_KEY
+        };
+        if (clientSha256) {
+            headers.sha256 = clientSha256;
+        }
         const response = await fetch(COMPLETE_URL, {
             method: "POST",
-            headers: {
-                uuid,
-                fileRequestId: FILE_REQUEST_ID,
-                filename: encodeFilename(file.name),
-                filesize: file.size,
-                nonblocking: true,
-                contenttype: file.type || "application/octet-stream",
-                apikey: API_KEY
-            }
+            headers: headers
         });
         if (!response.ok) {
             throw await parseErrorResponse(response);

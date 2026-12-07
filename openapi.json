@@ -519,6 +519,15 @@
             "schema": {
               "type": "boolean"
             }
+          },
+          {
+            "name": "sha256",
+            "in": "header",
+            "description": "Optional hex-encoded SHA-256 checksum (64 characters) of the complete file as computed by the client. If set, the server verifies the assembled upload against it and rejects the upload with a 400 error when the checksums do not match.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
           }
         ],
         "responses": {
@@ -768,6 +777,15 @@
             "required": false,
             "schema": {
               "type": "boolean"
+            }
+          },
+          {
+            "name": "sha256",
+            "in": "header",
+            "description": "Optional hex-encoded SHA-256 checksum (64 characters) of the complete file as computed by the client. If set, the server verifies the assembled upload against it and rejects the upload with a 400 error when the checksums do not match.",
+            "required": false,
+            "schema": {
+              "type": "string"
             }
           }
         ],
