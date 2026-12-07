@@ -1,6 +1,8 @@
 package chunkreservation
 
 import (
+	"errors"
+	"sync"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -303,4 +305,169 @@ func TestCleanup_PeriodicRunsAfterFiveMinutes(t *testing.T) {
 			t.Error("expected reservation to be removed after periodic cleanup ran")
 		}
 	})
+}
+
+// TestNewWithCapacity_ReservesBytes verifies that a successful reservation
+// reserves the requested byte capacity.
+func TestNewWithCapacity_ReservesBytes(t *testing.T) {
+	resetStateBlockCleanup()
+	uuid, err := NewWithCapacity("file1", 0, 6, 10)
+	if err != nil {
+		t.Fatalf("expected no error, got %v", err)
+	}
+	if uuid == "" {
+		t.Fatal("expected non-empty uuid")
+	}
+	if GetReservedBytes("file1") != 6 {
+		t.Errorf("expected 6 reserved bytes, got %d", GetReservedBytes("file1"))
+	}
+	if GetCount("file1") != 1 {
+		t.Errorf("expected 1 reservation, got %d", GetCount("file1"))
+	}
+	if GetReservedBytesForUuid("file1", uuid) != 6 {
+		t.Error("expected the reservation to record 6 bytes")
+	}
+}
+
+// TestNewWithCapacity_RejectsOverBudget verifies that concurrent reservations
+// together cannot exceed the cumulative byte budget.
+func TestNewWithCapacity_RejectsOverBudget(t *testing.T) {
+	resetStateBlockCleanup()
+
+	// First reservation of 6 bytes against a 10-byte budget succeeds.
+	uuid1, err := NewWithCapacity("file1", 0, 6, 10)
+	if err != nil {
+		t.Fatalf("first reservation should succeed, got %v", err)
+	}
+
+	// Second 6-byte reservation would exceed the budget and must be rejected.
+	uuid2, err := NewWithCapacity("file1", 0, 6, 10)
+	if !errors.Is(err, ErrorCapacityExceeded) {
+		t.Errorf("expected ErrorCapacityExceeded, got %v", err)
+	}
+	if uuid2 != "" {
+		t.Error("expected empty uuid on rejected reservation")
+	}
+	if GetCount("file1") != 1 {
+		t.Errorf("rejected reservation must not be stored, count is %d", GetCount("file1"))
+	}
+	if GetReservedBytes("file1") != 6 {
+		t.Errorf("reserved bytes must remain 6, got %d", GetReservedBytes("file1"))
+	}
+
+	// Releasing the first reservation frees the capacity again.
+	SetComplete("file1", uuid1)
+	if GetReservedBytes("file1") != 0 {
+		t.Errorf("expected 0 reserved bytes after release, got %d", GetReservedBytes("file1"))
+	}
+	uuid3, err := NewWithCapacity("file1", 0, 6, 10)
+	if err != nil {
+		t.Fatalf("reservation after release should succeed, got %v", err)
+	}
+	SetComplete("file1", uuid3)
+}
+
+// TestNewWithCapacity_AccountsFinalisedUsage verifies that already finalised
+// bytes are counted against the budget.
+func TestNewWithCapacity_AccountsFinalisedUsage(t *testing.T) {
+	resetStateBlockCleanup()
+	// 7 finalised bytes + 3 reserved bytes exactly fills the 10-byte budget
+	_, err := NewWithCapacity("file1", 7, 3, 10)
+	if err != nil {
+		t.Fatalf("reservation up to the exact budget should succeed, got %v", err)
+	}
+	_, err = NewWithCapacity("file1", 7, 1, 10)
+	if !errors.Is(err, ErrorCapacityExceeded) {
+		t.Errorf("expected ErrorCapacityExceeded, got %v", err)
+	}
+}
+
+// TestNewWithCapacity_UnlimitedBudget verifies that a budget of 0 means
+// unlimited capacity and never rejects a reservation.
+func TestNewWithCapacity_UnlimitedBudget(t *testing.T) {
+	resetStateBlockCleanup()
+	for range 5 {
+		_, err := NewWithCapacity("file1", 1_000_000, 1_000_000, 0)
+		if err != nil {
+			t.Fatalf("unlimited budget should never reject, got %v", err)
+		}
+	}
+}
+
+// TestNewWithCapacity_NegativeInputs verifies that negative inputs are rejected.
+func TestNewWithCapacity_NegativeInputs(t *testing.T) {
+	resetStateBlockCleanup()
+	if _, err := NewWithCapacity("file1", 0, -1, 10); err == nil {
+		t.Error("expected error for negative requested bytes")
+	}
+	if _, err := NewWithCapacity("file1", -1, 1, 10); err == nil {
+		t.Error("expected error for negative used bytes")
+	}
+}
+
+// TestNewWithCapacity_ConcurrentNeverOverbooks fires many goroutines that all
+// try to reserve capacity concurrently and verifies that the total accepted
+// reservations never exceed the cumulative budget.
+func TestNewWithCapacity_ConcurrentNeverOverbooks(t *testing.T) {
+	resetStateBlockCleanup()
+	const budget int64 = 10
+	const perRequest int64 = 6
+	const goroutines = 50
+
+	var wg sync.WaitGroup
+	accepted := make(chan string, goroutines)
+	start := make(chan struct{})
+	for range goroutines {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			<-start
+			uuid, err := NewWithCapacity("file1", 0, perRequest, budget)
+			if err == nil {
+				accepted <- uuid
+			}
+		}()
+	}
+	close(start)
+	wg.Wait()
+	close(accepted)
+
+	var acceptedCount int
+	var reservedTotal int64
+	for uuid := range accepted {
+		acceptedCount++
+		reservedTotal += GetReservedBytesForUuid("file1", uuid)
+	}
+	if reservedTotal > budget {
+		t.Errorf("concurrent reservations overbooked the budget: %d > %d", reservedTotal, budget)
+	}
+	if int64(acceptedCount)*perRequest != reservedTotal {
+		t.Errorf("accepted count %d does not match reserved bytes %d", acceptedCount, reservedTotal)
+	}
+	// A 10-byte budget with 6-byte requests admits exactly one reservation.
+	if acceptedCount != 1 {
+		t.Errorf("expected exactly 1 accepted reservation, got %d", acceptedCount)
+	}
+}
+
+// TestNewWithCapacity_ExpiredReleasesCapacity verifies that expired
+// reservations release their byte capacity during cleanup.
+func TestNewWithCapacity_ExpiredReleasesCapacity(t *testing.T) {
+	resetStateBlockCleanup()
+	reservationMutex.Lock()
+	reservedChunks["file1"] = map[string]reservation{
+		"expired": {Uuid: "expired", Expiry: time.Now().Unix() - 1, ReservedBytes: 6},
+	}
+	reservationMutex.Unlock()
+
+	cleanUp(false)
+	if GetReservedBytes("file1") != 0 {
+		t.Errorf("expected expired reservation to release its bytes, got %d", GetReservedBytes("file1"))
+	}
+
+	uuid, err := NewWithCapacity("file1", 0, 10, 10)
+	if err != nil {
+		t.Fatalf("reservation over reclaimed capacity should succeed, got %v", err)
+	}
+	SetComplete("file1", uuid)
 }

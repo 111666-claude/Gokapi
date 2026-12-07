@@ -407,6 +407,10 @@ func apiChunkReserve(w http.ResponseWriter, r requestParser, _ models.User, apik
 		sendError(w, status, errorCode, errorMsg)
 		return
 	}
+	if request.FileSize < 0 {
+		sendError(w, http.StatusBadRequest, errorcodes.InvalidUserInput, "filesize cannot be negative")
+		return
+	}
 	if fileRequest.FilesRemaining() <= 0 && !fileRequest.IsUnlimitedFiles() {
 		sendError(w, http.StatusBadRequest, errorcodes.CannotUploadMoreFiles, "No more files can be uploaded for this file request")
 		return
@@ -415,7 +419,16 @@ func apiChunkReserve(w http.ResponseWriter, r requestParser, _ models.User, apik
 		sendError(w, http.StatusTooManyRequests, errorcodes.RateLimited, "Too many reservations for this file request. Please wait a few seconds before reserving a new uuid.")
 		return
 	}
-	uuid := chunkreservation.New(fileRequest.Id)
+	uuid, err := chunkreservation.NewWithCapacity(fileRequest.Id, fileRequest.TotalFileSize, request.FileSize, fileRequest.MaxTotalSizeBytes)
+	if err != nil {
+		if errors.Is(err, chunkreservation.ErrorCapacityExceeded) {
+			sendError(w, http.StatusBadRequest, errorcodes.TotalSizeLimitExceeded,
+				"The cumulative size limit of this file request does not have enough remaining capacity for the requested file size")
+			return
+		}
+		sendError(w, http.StatusBadRequest, errorcodes.InvalidUserInput, err.Error())
+		return
+	}
 	result, err := json.Marshal(struct {
 		Result string `json:"Result"`
 		Uuid   string `json:"Uuid"`
@@ -533,10 +546,25 @@ func doBlockingPartCompleteChunk(w http.ResponseWriter, uuid string, fileHeader 
 	file, err := fileupload.CompleteChunk(uuid, fileHeader, user.Id, uploadParameters)
 	if err != nil {
 		_ = chunking.DeleteChunk(uuid)
+		if uploadParameters.FileRequestId != "" {
+			chunkreservation.SetComplete(uploadParameters.FileRequestId, uuid)
+		}
 		sendError(w, http.StatusBadRequest, errorcodes.UnspecifiedError, err.Error())
 		return
 	}
 	if uploadParameters.FileRequestId != "" {
+		if fr, ok := filerequest.Get(uploadParameters.FileRequestId); ok && !fr.IsUnlimitedTotalSize() {
+			// CompleteChunk has already stored the file, so TotalFileSize
+			// includes this upload. Active reservations still hold their own
+			// capacity, therefore check the finalised total against the budget.
+			if fr.TotalFileSize > fr.MaxTotalSizeBytes {
+				storage.DeleteFileImmediately(file)
+				chunkreservation.SetComplete(uploadParameters.FileRequestId, uuid)
+				sendError(w, http.StatusBadRequest, errorcodes.TotalSizeLimitExceeded,
+					"The cumulative size limit of this file request would be exceeded by this upload")
+				return
+			}
+		}
 		chunkreservation.SetComplete(uploadParameters.FileRequestId, uuid)
 	}
 	fr, _ := filerequest.Get(uploadParameters.FileRequestId)
@@ -1271,6 +1299,11 @@ func apiURequestSave(w http.ResponseWriter, r requestParser, user models.User, _
 		uploadRequest.ApiKey = apiKey.Id
 	}
 
+	if request.IsMaxTotalSizeSet && request.MaxTotalSizeBytes < 0 {
+		sendError(w, http.StatusBadRequest, errorcodes.InvalidUserInput, "maxtotalsizebytes cannot be negative")
+		return
+	}
+
 	if request.Name == "" {
 		if request.IsNameSet || uploadRequest.Name == "" {
 			uploadRequest.Name = "Unnamed Request"
@@ -1286,6 +1319,9 @@ func apiURequestSave(w http.ResponseWriter, r requestParser, user models.User, _
 	}
 	if request.IsMaxSizeSet {
 		uploadRequest.MaxSize = request.MaxSizeMb
+	}
+	if request.IsMaxTotalSizeSet {
+		uploadRequest.MaxTotalSizeBytes = request.MaxTotalSizeBytes
 	}
 	if request.IsNotesSet {
 		uploadRequest.Notes = request.Notes

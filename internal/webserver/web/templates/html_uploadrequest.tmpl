@@ -44,7 +44,7 @@
 		                    <td><a id="rqName-{{ .Id }}" href="{{ $.ServerUrl }}publicUpload?id={{ .Id }}&key={{ .ApiKey }}" target="_blank">{{ .Name }}</a></td>
 {{ end }}
 				    {{ template "uRFileCell" . }}
-		                    <td>{{ .GetReadableTotalSize }}</td>
+		                    <td>{{ .GetReadableTotalSize }}{{ if not .IsUnlimitedTotalSize }} / {{ .GetReadableMaxTotalSize }}{{ end }}</td>
             			    <td><span id="cell-lastupdate-{{ .Id }}"></span></td>
 				       <script>insertDateWithNegative({{ .LastUpload }}, "cell-lastupdate-{{ .Id }}", "None");</script>
             			    <td><span id="cell-expiry-{{ .Id }}"></span></td>
@@ -65,7 +65,7 @@
  					<button id="edit-{{ .Id }}" type="button" title="Edit request" disabled class="btn btn-outline-light btn-sm">
 		                        	<i class="bi bi-pencil"></i></button>
 {{ else }}
-		                        <button id="edit-{{ .Id }}" type="button" title="Edit request" class="btn btn-outline-light btn-sm" onclick="editFileRequest('{{ .Id }}', '{{ .Name }}', {{ .MaxFiles }}, {{ .MaxSize }}, {{ .Expiry }}, '{{ .Notes }}')">
+		                        <button id="edit-{{ .Id }}" type="button" title="Edit request" class="btn btn-outline-light btn-sm" onclick="editFileRequest('{{ .Id }}', '{{ .Name }}', {{ .MaxFiles }}, {{ .MaxSize }}, {{ .Expiry }}, '{{ .Notes }}', {{ .MaxTotalSizeBytes }})">
 		                        	<i class="bi bi-pencil"></i></button>
 {{ end }}                                
                                 
@@ -210,14 +210,24 @@
 
 		<div class="input-group mb-3">
 		  <div class="input-group-text">
-      			<input type="checkbox" id="mc_maxsize"  aria-label="Max Size" title="Max Size" 
+      			<input type="checkbox" id="mc_maxsize"  aria-label="Max Size" title="Max Size"
       			 data-toggle-target="mi_maxsize" onchange="handleEditCheckboxChange(this)">
    		 </div>
 		  <span class="input-group-text modal-samesize-input-filerequest" id="tMaxSize">Max Size</span>
 		  <input type="number" min="1" id="mi_maxsize"  onChange="checkMaxNumber(this)" disabled class="form-control" aria-label="Max Size" aria-describedby="tMaxSize" data-allow-regular-paste>
 		  <span class="input-group-text">MB</span>
 		</div>
-		
+
+		<div class="input-group mb-3">
+		  <div class="input-group-text">
+      			<input type="checkbox" id="mc_maxtotalsize" aria-label="Max Combined Size" title="Max Combined Size"
+      			 data-toggle-target="mi_maxtotalsize" onchange="handleEditCheckboxChange(this)">
+   		 </div>
+		  <span class="input-group-text modal-samesize-input-filerequest" id="tMaxTotalSize">Max Combined Size</span>
+		  <input type="number" min="1" id="mi_maxtotalsize" onChange="checkMaxNumber(this)" disabled class="form-control" aria-label="Max Combined Size in Bytes" aria-describedby="tMaxTotalSize" data-allow-regular-paste>
+		  <span class="input-group-text">Bytes</span>
+		</div>
+
 		<div class="input-group mb-3">
 		  <div class="input-group-text">
       			<input id="mc_expiry" type="checkbox" aria-label="Expiry" title="Expiry"  data-toggle-target="mi_expiry" data-timestamp="" onchange="handleEditCheckboxChange(this)" >

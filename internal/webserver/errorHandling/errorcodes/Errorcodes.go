@@ -41,4 +41,6 @@ const (
 	UnsupportedFile
 	// ResourceCanNotBeEdited is returned when a resource cannot be edited
 	ResourceCanNotBeEdited
+	// TotalSizeLimitExceeded is returned when the cumulative size limit of a file request would be exceeded
+	TotalSizeLimitExceeded
 )

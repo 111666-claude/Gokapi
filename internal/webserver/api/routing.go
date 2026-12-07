@@ -730,6 +730,7 @@ func (p *paramChunkComplete) ProcessParameter(_ *http.Request) error {
 
 type paramChunkReserve struct {
 	Id           string `header:"id" required:"true"`
+	FileSize     int64  `header:"filesize"`
 	foundHeaders map[string]bool
 }
 
@@ -780,17 +781,19 @@ func (p *paramURequestDelete) ProcessParameter(_ *http.Request) error {
 }
 
 type paramURequestSave struct {
-	Id            string `header:"id"`
-	Name          string `header:"name" supportBase64:"true"`
-	Notes         string `header:"notes" supportBase64:"true"`
-	Expiry        int64  `header:"expiry"`
-	MaxFiles      int    `header:"maxfiles"`
-	MaxSizeMb     int    `header:"maxsize"`
-	IsNameSet     bool
-	IsExpirySet   bool
-	IsMaxFilesSet bool
-	IsMaxSizeSet  bool
-	IsNotesSet    bool
+	Id                string `header:"id"`
+	Name              string `header:"name" supportBase64:"true"`
+	Notes             string `header:"notes" supportBase64:"true"`
+	Expiry            int64  `header:"expiry"`
+	MaxFiles          int    `header:"maxfiles"`
+	MaxSizeMb         int    `header:"maxsize"`
+	MaxTotalSizeBytes int64  `header:"maxtotalsizebytes"`
+	IsNameSet         bool
+	IsExpirySet       bool
+	IsMaxFilesSet     bool
+	IsMaxSizeSet      bool
+	IsMaxTotalSizeSet bool
+	IsNotesSet        bool
 
 	foundHeaders map[string]bool
 }
@@ -807,6 +810,9 @@ func (p *paramURequestSave) ProcessParameter(_ *http.Request) error {
 	}
 	if p.foundHeaders["maxsize"] {
 		p.IsMaxSizeSet = true
+	}
+	if p.foundHeaders["maxtotalsizebytes"] {
+		p.IsMaxTotalSizeSet = true
 	}
 	if p.foundHeaders["notes"] {
 		p.IsNotesSet = true

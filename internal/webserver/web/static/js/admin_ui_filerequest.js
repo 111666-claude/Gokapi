@@ -169,6 +169,11 @@ function saveFileRequestDefaults() {
     } else {
         localStorage.setItem("fr_maxsize", 0);
     }
+    if (document.getElementById("mc_maxtotalsize").checked) {
+        localStorage.setItem("fr_maxtotalsize", document.getElementById("mi_maxtotalsize").value);
+    } else {
+        localStorage.setItem("fr_maxtotalsize", 0);
+    }
     if (document.getElementById("mc_expiry").checked) {
         let diff = document.getElementById("mi_expiry").value - Math.round(Date.now() / 1000);
         localStorage.setItem("fr_expiry", diff);
@@ -180,6 +185,7 @@ function saveFileRequestDefaults() {
 function loadFileRequestDefaults() {
     const defaultMaxFiles = localStorage.getItem("fr_maxfiles");
     const defaultMaxSize = localStorage.getItem("fr_maxsize");
+    const defaultMaxTotalSize = localStorage.getItem("fr_maxtotalsize");
     let defaultExpiry = localStorage.getItem("fr_expiry");
 
     if (defaultExpiry !== "0" && defaultExpiry !== null) {
@@ -188,10 +194,10 @@ function loadFileRequestDefaults() {
         defaultExpiry = Math.floor(defaultDate.getTime() / 1000);
     }
 
-    setModalValues("", "", defaultMaxFiles, defaultMaxSize, defaultExpiry, "");
+    setModalValues("", "", defaultMaxFiles, defaultMaxSize, defaultExpiry, "", defaultMaxTotalSize);
 }
 
-function setModalValues(id, name, maxFiles, maxSize, expiry, notes) {
+function setModalValues(id, name, maxFiles, maxSize, expiry, notes, maxTotalSizeBytes) {
     document.getElementById("freqId").value = id;
 
     if (name === null) {
@@ -256,6 +262,16 @@ function setModalValues(id, name, maxFiles, maxSize, expiry, notes) {
         document.getElementById("mc_maxsize").checked = true;
     }
 
+    if (maxTotalSizeBytes === null || maxTotalSizeBytes == 0) {
+        document.getElementById("mi_maxtotalsize").value = "1";
+        document.getElementById("mi_maxtotalsize").disabled = true;
+        document.getElementById("mc_maxtotalsize").checked = false;
+    } else {
+        document.getElementById("mi_maxtotalsize").value = maxTotalSizeBytes;
+        document.getElementById("mi_maxtotalsize").disabled = false;
+        document.getElementById("mc_maxtotalsize").checked = true;
+    }
+
     if (expiry === null || expiry == 0) {
         const defaultDate = Math.floor(new Date(Date.now() + (14 * 24 * 60 * 60 * 1000)).getTime() / 1000);
         document.getElementById("mi_expiry").disabled = true;
@@ -271,8 +287,8 @@ function setModalValues(id, name, maxFiles, maxSize, expiry, notes) {
     document.getElementById("mNotes").value = notes;
 }
 
-function editFileRequest(id, name, maxFiles, maxSize, expiry, notes) {
-    setModalValues(id, name, maxFiles, maxSize, expiry, notes);
+function editFileRequest(id, name, maxFiles, maxSize, expiry, notes, maxTotalSizeBytes) {
+    setModalValues(id, name, maxFiles, maxSize, expiry, notes, maxTotalSizeBytes);
     document.getElementById("m_urequestlabel").innerText = "Edit File Request";
     $('#addEditModal').modal('show');
 
@@ -290,6 +306,7 @@ function saveFileRequest() {
     const notes = document.getElementById("mNotes").value;
     let maxFiles = 0;
     let maxSize = 0;
+    let maxTotalSizeBytes = 0;
     let expiry = 0;
 
     if (document.getElementById("mc_maxfiles").checked) {
@@ -298,12 +315,15 @@ function saveFileRequest() {
     if (document.getElementById("mc_maxsize").checked) {
         maxSize = document.getElementById("mi_maxsize").value;
     }
+    if (document.getElementById("mc_maxtotalsize").checked) {
+        maxTotalSizeBytes = document.getElementById("mi_maxtotalsize").value;
+    }
     if (document.getElementById("mc_expiry").checked) {
         expiry = document.getElementById("mi_expiry").value;
     }
 
     buttonSave.disabled = true;
-    apiURequestSave(id, name, maxFiles, maxSize, expiry, notes)
+    apiURequestSave(id, name, maxFiles, maxSize, expiry, notes, maxTotalSizeBytes)
         .then(data => {
             document.getElementById("b_fr_save").disabled = false;
             insertOrReplaceFileRequest(data);
@@ -422,7 +442,16 @@ function createFileRequestRow(jsonResult, user) {
     tr.appendChild(tdFiles);
 
     // Total size
-    tr.appendChild(tdText(getReadableSize(jsonResult.totalfilesize)));
+    const tdSize = document.createElement("td");
+    tdSize.textContent = getReadableSize(jsonResult.totalfilesize);
+    if (jsonResult.maxtotalsizebytes != 0) {
+        tdSize.appendChild(document.createTextNode(" / "));
+        const maxTotalSpan = document.createElement("span");
+        maxTotalSpan.title = "Combined size limit";
+        maxTotalSpan.textContent = getReadableSize(jsonResult.maxtotalsizebytes);
+        tdSize.appendChild(maxTotalSpan);
+    }
+    tr.appendChild(tdSize);
     // Last upload
     tr.appendChild(tdText(formatTimestampWithNegative(jsonResult.lastupload, "None")));
     // Expiry
@@ -476,7 +505,7 @@ function createFileRequestRow(jsonResult, user) {
     editBtn.className = "btn btn-outline-light btn-sm";
     editBtn.title = "Edit request";
     editBtn.onclick = () =>
-        editFileRequest(jsonResult.id, jsonResult.name, jsonResult.maxfiles, jsonResult.maxsize, jsonResult.expiry, jsonResult.notes);
+        editFileRequest(jsonResult.id, jsonResult.name, jsonResult.maxfiles, jsonResult.maxsize, jsonResult.expiry, jsonResult.notes, jsonResult.maxtotalsizebytes);
     if (user != userName && !canEditOtherRequests) {
     	editBtn.disabled = true;
     }

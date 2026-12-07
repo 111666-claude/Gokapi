@@ -989,6 +989,10 @@ func showPublicUpload(w http.ResponseWriter, r *http.Request) {
 		errorHandling.RedirectGenericErrorPage(w, r, errorHandling.TypeInvalidFileRequest)
 		return
 	}
+	if !request.IsUnlimitedTotalSize() && request.BytesRemaining() <= 0 {
+		errorHandling.RedirectGenericErrorPage(w, r, errorHandling.TypeInvalidFileRequest)
+		return
+	}
 	apiKey := queryUrl(w, r, "key", errorHandling.TypeInvalidFileRequest)
 	if subtle.ConstantTimeCompare([]byte(request.ApiKey), []byte(apiKey)) != 1 {
 		errorHandling.RedirectGenericErrorPage(w, r, errorHandling.TypeInvalidFileRequest)

@@ -22,7 +22,7 @@ type DatabaseProvider struct {
 }
 
 // DatabaseSchemeVersion contains the version number to be expected from the current database. If lower, an upgrade will be performed
-const DatabaseSchemeVersion = 16
+const DatabaseSchemeVersion = 17
 
 // New returns an instance
 func New(dbConfig models.DbConnection) (DatabaseProvider, error) {
@@ -133,6 +133,11 @@ func (p DatabaseProvider) Upgrade(currentDbVersion int) {
 	if currentDbVersion < 16 {
 		p.DeleteAllSessions()
 		err := p.rawSqlite(`ALTER TABLE Sessions ADD COLUMN "Expiry" INTEGER NOT NULL DEFAULT 0;`)
+		helper.Check(err)
+	}
+	// cumulative byte limit for file requests, 0 means unlimited
+	if currentDbVersion < 17 {
+		err := p.rawSqlite(`ALTER TABLE UploadRequests ADD COLUMN "maxTotalSizeBytes" INTEGER NOT NULL DEFAULT 0;`)
 		helper.Check(err)
 	}
 }
@@ -278,6 +283,7 @@ func (p DatabaseProvider) createNewDatabase() error {
 			"expiry"	INTEGER NOT NULL,
 			"maxFiles"	INTEGER NOT NULL,
 			"maxSize"	INTEGER NOT NULL,
+			"maxTotalSizeBytes"	INTEGER NOT NULL DEFAULT 0,
 			"creation"	INTEGER NOT NULL,
 			"apiKey"	TEXT NOT NULL UNIQUE,
 			"note"	TEXT NOT NULL,

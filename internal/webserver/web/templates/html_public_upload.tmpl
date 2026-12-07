@@ -39,6 +39,17 @@
               <li>Maximum number of files: <strong>{{ .FileRequest.FilesRemaining }}</strong>
               </li>
        {{ end }}
+       {{ if not (.FileRequest.IsUnlimitedTotalSize) }}
+              <li>Combined size limit: <strong>
+                  <span id="maxtotalsize"></span>
+                </strong>
+                (<span id="remainingtotalsize"></span> remaining)
+              </li>
+              <script>
+                insertReadableSize({{.FileRequest.MaxTotalSizeBytes}}, 1, "maxtotalsize");
+                insertReadableSize({{.FileRequest.BytesRemaining}}, 1, "remainingtotalsize");
+              </script>
+       {{ end }}
             </ul>
           </div>
 {{ end }}
@@ -114,6 +125,9 @@ const COMPLETE_URL = API_BASE + "complete";
 const FILE_REQUEST_ID = "{{ .FileRequest.Id }}";
 const API_KEY = "{{ .FileRequest.ApiKey }}";
 const MAX_FILE_SIZE = {{.FileRequest.CombinedMaxSize}} * 1024 * 1024;
+const MAX_TOTAL_SIZE = {{ .FileRequest.MaxTotalSizeBytes }};
+const IS_UNLIMITED_TOTAL_SIZE = {{ .FileRequest.IsUnlimitedTotalSize }};
+var bytesRemaining = {{ .FileRequest.BytesRemaining }};
 const IS_UNLIMITED_FILES = {{ .FileRequest.IsUnlimitedFiles }};
 const IS_UNLIMITED_TIME = {{ .FileRequest.IsUnlimitedTime }};
 var maxFilesRemaining = {{.FileRequest.FilesRemaining}};

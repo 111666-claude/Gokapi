@@ -1015,6 +1015,27 @@ func DeleteFiles(files []models.File, deleteSource bool) {
 	}
 }
 
+// DeleteFileImmediately removes the file metadata synchronously and deletes
+// the stored source as well, unless another file still references the same
+// source. It is used when a finalised upload has to be rolled back, e.g.
+// because it would exceed the file request's cumulative size limit.
+func DeleteFileImmediately(file models.File) {
+	deleteFile := true
+	for _, other := range database.GetAllMetadata() {
+		if other.Id != file.Id && other.SHA1 == file.SHA1 {
+			deleteFile = false
+			break
+		}
+	}
+	if deleteFile && FileExists(file, configuration.Get().DataDir) {
+		deleteSource(file, configuration.Get().DataDir)
+	}
+	if file.HotlinkId != "" {
+		database.DeleteHotlink(file.HotlinkId)
+	}
+	database.DeleteMetaData(file.Id)
+}
+
 // DeleteFileSchedule schedules a file for deletion after a specified delay and optionally deletes its source.
 // Returns true if scheduling is successful, false otherwise.
 func DeleteFileSchedule(fileId string, delayMs int, deleteSource bool) bool {

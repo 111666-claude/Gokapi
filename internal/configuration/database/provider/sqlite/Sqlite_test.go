@@ -405,6 +405,84 @@ func TestFileRequest(t *testing.T) {
 
 }
 
+// TestFileRequest_MaxTotalSizeBytes verifies the cumulative byte limit is
+// persisted and read back, and that a zero value means unlimited.
+func TestFileRequest_MaxTotalSizeBytes(t *testing.T) {
+	instance, err := New(config)
+	test.IsNil(t, err)
+	defer instance.Close()
+
+	limited := models.FileRequest{
+		Id:                "req-total-limit",
+		Name:              "limited request",
+		UserId:            45564,
+		ApiKey:            "key-limit",
+		CreationDate:      time.Now().Unix(),
+		MaxTotalSizeBytes: 10,
+	}
+	instance.SaveFileRequest(limited)
+	loaded, ok := instance.GetFileRequest("req-total-limit")
+	test.IsEqualBool(t, ok, true)
+	test.IsEqualInt64(t, loaded.MaxTotalSizeBytes, 10)
+
+	unlimited := models.FileRequest{
+		Id:           "req-total-unlimited",
+		Name:         "unlimited request",
+		UserId:       45564,
+		ApiKey:       "key-unlimited",
+		CreationDate: time.Now().Unix(),
+	}
+	instance.SaveFileRequest(unlimited)
+	loaded, ok = instance.GetFileRequest("req-total-unlimited")
+	test.IsEqualBool(t, ok, true)
+	test.IsEqualInt64(t, loaded.MaxTotalSizeBytes, 0)
+
+	instance.DeleteFileRequest(limited)
+	instance.DeleteFileRequest(unlimited)
+}
+
+// TestDatabaseProvider_UpgradeToV17 verifies that a v16 database gains the
+// maxTotalSizeBytes column with a default of zero during the upgrade.
+func TestDatabaseProvider_UpgradeToV17(t *testing.T) {
+	path := "./test/newfolder/gokapi_v17.sqlite"
+	_ = os.Remove(path)
+	instance, err := New(models.DbConnection{HostUrl: path, Type: 0})
+	test.IsNil(t, err)
+	instance.SetDbVersion(16)
+
+	// Remove the column to simulate a genuine pre-v17 schema, then upgrade.
+	_, err = instance.sqliteDb.Exec(`ALTER TABLE UploadRequests RENAME TO UploadRequestsOld;`)
+	test.IsNil(t, err)
+	_, err = instance.sqliteDb.Exec(`CREATE TABLE "UploadRequests" (
+			"id" TEXT NOT NULL UNIQUE,
+			"name" TEXT,
+			"userid" INTEGER NOT NULL,
+			"expiry" INTEGER NOT NULL,
+			"maxFiles" INTEGER NOT NULL,
+			"maxSize" INTEGER NOT NULL,
+			"creation" INTEGER NOT NULL,
+			"apiKey" TEXT NOT NULL UNIQUE,
+			"note" TEXT NOT NULL,
+			PRIMARY KEY("id")
+		);`)
+	test.IsNil(t, err)
+	_, err = instance.sqliteDb.Exec(`INSERT INTO UploadRequests
+		(id, name, userid, expiry, maxFiles, maxSize, creation, apiKey, note)
+		VALUES ('legacy', 'legacy', 1, 0, 0, 0, 0, 'legacykey', '');`)
+	test.IsNil(t, err)
+
+	instance.Upgrade(16)
+	instance.SetDbVersion(DatabaseSchemeVersion)
+
+	var defaultValue int64
+	err = instance.sqliteDb.QueryRow(`SELECT maxTotalSizeBytes FROM UploadRequests WHERE id = 'legacy'`).Scan(&defaultValue)
+	test.IsNil(t, err)
+	test.IsEqualInt64(t, defaultValue, 0)
+	test.IsEqualInt(t, instance.GetDbVersion(), DatabaseSchemeVersion)
+	instance.Close()
+	_ = os.Remove(path)
+}
+
 func TestGarbageCollectionSessions(t *testing.T) {
 	dbInstance.SaveSession("todelete1", models.Session{
 		RenewAt:    time.Now().Add(-10 * time.Second).Unix(),

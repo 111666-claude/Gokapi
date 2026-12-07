@@ -565,6 +565,16 @@
             "schema": {
               "type": "string"
             }
+          },
+          {
+            "name": "filesize",
+            "in": "header",
+            "description": "The total size of the file to be uploaded in bytes. Required to reserve capacity if the file request has a cumulative size limit (maxtotalsizebytes)",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
           }
         ],
         "responses": {
@@ -579,7 +589,7 @@
             }
           },
           "400": {
-            "description": "Invalid ID or the file request does not accept any more files"
+            "description": "Invalid ID, the file request does not accept any more files or the cumulative size limit would be exceeded"
           },
           "401": {
             "description": "Invalid API key provided for authentication or API key does not have the required permission"
@@ -1785,6 +1795,18 @@
             "schema": {
               "type": "integer"
             }
+          },
+          {
+            "name": "maxtotalsizebytes",
+            "in": "header",
+            "description": "The cumulative size limit in bytes of all files uploaded to this request, including uploads currently in progress. No limit if 0",
+            "required": false,
+            "style": "simple",
+            "explode": false,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
           }
         ],
         "responses": {
@@ -2396,6 +2418,12 @@
             "description": "The maximum file size allowed in MB or 0 if unlimited",
             "example": "0"
           },
+          "maxtotalsizebytes": {
+            "type": "integer",
+            "format": "int64",
+            "description": "The cumulative size limit in bytes of all uploads or 0 if unlimited",
+            "example": "10737418240"
+          },
           "CombinedMaxSize": {
             "type": "integer",
             "format": "int32",
@@ -2440,6 +2468,12 @@
             "format": "int32",
             "description": "The number of current uploads, which have not been finalised yet",
             "example": "1"
+          },
+          "reservedbytes": {
+            "type": "integer",
+            "format": "int64",
+            "description": "The number of bytes currently reserved by uploads which have not been finalised yet",
+            "example": "1048576"
           },
           "lastupload": {
             "type": "integer",

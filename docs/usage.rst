@@ -114,7 +114,9 @@ To create a new request, click the *Plus* icon at the top right. To modify an ex
    * - **Max Files**
      - Limit how many files users can upload to this link.
    * - **Max Size**
-     - Set a maximum total size (in MB) for the entire request.
+     - Set a maximum size (in MB) for each individual file uploaded to this link.
+   * - **Max Combined Size**
+     - Set an optional cumulative size limit (in bytes) for all files uploaded to this link combined. Capacity is reserved when an upload starts and settled against the actual file size when it completes; failed, cancelled or expired uploads release their reserved capacity. Leave unchecked for no combined limit. Existing requests without this setting default to unlimited.
    * - **Expiry**
      - Set a date after which the link will no longer function.
    * - **Notes**

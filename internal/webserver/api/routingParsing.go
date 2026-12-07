@@ -1090,6 +1090,19 @@ func (p *paramChunkReserve) ParseRequest(r *http.Request) error {
 		p.Id = r.Header.Get("id")
 	}
 
+	// RequestParser header value "filesize", required: false
+	exists, err = checkHeaderExists(r, "filesize", false, false)
+	if err != nil {
+		return err
+	}
+	p.foundHeaders["filesize"] = exists
+	if exists {
+		p.FileSize, err = parseHeaderInt64(r, "filesize")
+		if err != nil {
+			return fmt.Errorf("invalid value in header filesize supplied")
+		}
+	}
+
 	return p.ProcessParameter(r)
 }
 
@@ -1351,6 +1364,19 @@ func (p *paramURequestSave) ParseRequest(r *http.Request) error {
 		p.MaxSizeMb, err = parseHeaderInt(r, "maxsize")
 		if err != nil {
 			return fmt.Errorf("invalid value in header maxsize supplied")
+		}
+	}
+
+	// RequestParser header value "maxtotalsizebytes", required: false
+	exists, err = checkHeaderExists(r, "maxtotalsizebytes", false, false)
+	if err != nil {
+		return err
+	}
+	p.foundHeaders["maxtotalsizebytes"] = exists
+	if exists {
+		p.MaxTotalSizeBytes, err = parseHeaderInt64(r, "maxtotalsizebytes")
+		if err != nil {
+			return fmt.Errorf("invalid value in header maxtotalsizebytes supplied")
 		}
 	}
 

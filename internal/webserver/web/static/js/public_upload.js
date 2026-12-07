@@ -9,6 +9,13 @@ function createUploadBox() {
                 errorModal.show();
                 return;
             }
+            if (!IS_UNLIMITED_TOTAL_SIZE && file.size > bytesRemaining) {
+                document.getElementById('span-modal-error').innerText =
+                    `The file "${file.name}" exceeds the remaining combined size capacity of ${formatSize(bytesRemaining)}.`;
+                errorModal.show();
+                return;
+            }
+            bytesRemaining -= file.size;
             const uuid = getUuid();
 
             const item = document.createElement('div');
@@ -50,6 +57,9 @@ function createUploadBox() {
                 // If currently uploading, abort
                 if (entry.controller) {
                     entry.controller.abort();
+                }
+                if (!IS_UNLIMITED_TOTAL_SIZE) {
+                    bytesRemaining += file.size;
                 }
                 item.remove();
                 updateUploadButtonState();
@@ -210,6 +220,10 @@ function showModal(modalCode) {
         case "expired":
             message = "The upload request exceeded the permitted time limit, and uploading additional files is no longer possible.";
             break;
+
+        case "maxtotalsize":
+            message = "The combined size limit of this upload request would be exceeded. Some files could not be uploaded because another upload may have used the remaining capacity.";
+            break;
     }
     document.getElementById('span-modal-error').innerText = message;
     errorModal.show();
@@ -324,7 +338,7 @@ async function startUpload() {
 
         try {
             elements.progressText.textContent = "Reserving...";
-            const serverUuid = await reserveChunk(elements);
+            const serverUuid = await reserveChunk(file, elements);
             entry.serverUuid = serverUuid;
 
             elements.removeBtn.innerHTML = '<i class="bi bi-stop-circle text-danger"></i>';
@@ -468,6 +482,10 @@ async function parseErrorResponse(response) {
             case 16:
                 message = "Too many requests, please try again later";
                 break;
+            case 20:
+                message = "The combined size limit of this upload request would be exceeded";
+                showModal("maxtotalsize");
+                break;
             default:
                 message = data.ErrorMessage || "Unknown upload error";
         }
@@ -483,13 +501,14 @@ async function parseErrorResponse(response) {
     return err;
 }
 
-async function reserveChunk(elements) {
+async function reserveChunk(file, elements) {
     return withRetry(async () => {
         const response = await fetch(RESERVE_URL, {
             method: "POST",
             headers: {
                 id: FILE_REQUEST_ID,
-                apikey: API_KEY
+                apikey: API_KEY,
+                filesize: file.size
             }
         });
         if (!response.ok) {

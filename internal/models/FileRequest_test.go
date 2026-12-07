@@ -82,3 +82,46 @@ func TestFileRequest_IsExpired(t *testing.T) {
 
 	test.IsEqualBool(t, fr.IsExpired(), true)
 }
+
+func TestFileRequest_TotalSizeLimit(t *testing.T) {
+	files := map[string]File{
+		"file1": {
+			Id:              "file1",
+			UploadRequestId: "req1",
+			SizeBytes:       3,
+		},
+	}
+
+	fr := &FileRequest{
+		Id:                "req1",
+		MaxTotalSizeBytes: 10,
+	}
+	fr.Populate(files, 8)
+
+	test.IsEqualBool(t, fr.IsUnlimitedTotalSize(), false)
+	test.IsEqualInt64(t, fr.TotalFileSize, 3)
+	test.IsEqualInt64(t, fr.BytesRemaining(), 7)
+	test.IsEqualBool(t, fr.HasRestrictions(), true)
+	test.IsEqualString(t, fr.GetReadableMaxTotalSize(), "10 B")
+
+	// Unlimited request
+	frUnlimited := &FileRequest{Id: "req2"}
+	frUnlimited.Populate(map[string]File{}, 8)
+	test.IsEqualBool(t, frUnlimited.IsUnlimitedTotalSize(), true)
+	test.IsEqualInt64(t, frUnlimited.BytesRemaining(), 0)
+	test.IsEqualBool(t, frUnlimited.HasRestrictions(), false)
+}
+
+func TestFileRequest_BytesRemainingWithReservations(t *testing.T) {
+	fr := &FileRequest{
+		Id:                "req1",
+		MaxTotalSizeBytes: 10,
+		TotalFileSize:     3,
+		ReservedBytes:     5,
+	}
+	test.IsEqualInt64(t, fr.BytesRemaining(), 2)
+
+	// Over-booked state must be clamped to zero instead of going negative
+	fr.ReservedBytes = 9
+	test.IsEqualInt64(t, fr.BytesRemaining(), 0)
+}

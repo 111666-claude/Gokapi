@@ -988,7 +988,7 @@ async function apiURequestDelete(id) {
 
 
 
-async function apiURequestSave(id, name, maxfiles, maxsize, expiry, notes) {
+async function apiURequestSave(id, name, maxfiles, maxsize, expiry, notes, maxtotalsizebytes) {
     const apiUrl = './api/uploadrequest/save';
     const reqPerm = 'PERM_MANAGE_FILE_REQUESTS';
 
@@ -1001,18 +1001,22 @@ async function apiURequestSave(id, name, maxfiles, maxsize, expiry, notes) {
         throw error;
     }
 
+    const headers = {
+        'Content-Type': 'application/json',
+        'apikey': token,
+        'id': id,
+        'name': 'base64:' + Base64.encode(name),
+        'expiry': expiry,
+        'maxfiles': maxfiles,
+        'maxsize': maxsize,
+        'notes': 'base64:' + Base64.encode(notes),
+    };
+    if (maxtotalsizebytes !== undefined) {
+        headers['maxtotalsizebytes'] = maxtotalsizebytes;
+    }
     const requestOptions = {
         method: 'POST',
-        headers: {
-            'Content-Type': 'application/json',
-            'apikey': token,
-            'id': id,
-            'name': 'base64:' + Base64.encode(name),
-            'expiry': expiry,
-            'maxfiles': maxfiles,
-            'maxsize': maxsize,
-            'notes': 'base64:' + Base64.encode(notes),
-        },
+        headers: headers,
     };
 
     try {
