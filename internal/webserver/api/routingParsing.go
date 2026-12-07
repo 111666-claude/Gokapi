@@ -50,6 +50,17 @@ func (p *paramFilesListSingle) New() requestParser {
 	return &paramFilesListSingle{}
 }
 
+// ParseRequest parses the header file. As paramFilesTransferRecords has no fields with the
+// tag header, this method does nothing, except calling ProcessParameter()
+func (p *paramFilesTransferRecords) ParseRequest(r *http.Request) error {
+	return p.ProcessParameter(r)
+}
+
+// New returns a new instance of paramFilesTransferRecords struct
+func (p *paramFilesTransferRecords) New() requestParser {
+	return &paramFilesTransferRecords{}
+}
+
 // ParseRequest reads r and saves the passed header values in the paramFilesDownloadSingle struct
 // In the end, ProcessParameter() is called
 func (p *paramFilesDownloadSingle) ParseRequest(r *http.Request) error {

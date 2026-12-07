@@ -81,6 +81,13 @@ var routes = []apiRoute{
 		RequestParser: &paramFilesListSingle{},
 	},
 	{
+		Url:           "/files/transfers/",
+		ApiPerm:       models.ApiPermView,
+		execution:     apiListTransferRecords,
+		HasWildcard:   true,
+		RequestParser: &paramFilesTransferRecords{},
+	},
+	{
 		Url:           "/chunk/add",
 		ApiPerm:       models.ApiPermUpload,
 		execution:     apiChunkAdd,
@@ -322,6 +329,16 @@ type paramFilesListSingle struct {
 func (p *paramFilesListSingle) ProcessParameter(r *http.Request) error {
 	url := parseRequestUrl(r)
 	p.Id = strings.TrimPrefix(url, "/files/list/")
+	return nil
+}
+
+type paramFilesTransferRecords struct {
+	Id string
+}
+
+func (p *paramFilesTransferRecords) ProcessParameter(r *http.Request) error {
+	url := parseRequestUrl(r)
+	p.Id = strings.TrimPrefix(url, "/files/transfers/")
 	return nil
 }
 

@@ -21,6 +21,7 @@ import (
 	"time"
 
 	"github.com/forceu/gokapi/internal/configuration"
+	"github.com/forceu/gokapi/internal/configuration/cloudconfig"
 	"github.com/forceu/gokapi/internal/configuration/database"
 	"github.com/forceu/gokapi/internal/encryption"
 	"github.com/forceu/gokapi/internal/environment"
@@ -32,6 +33,7 @@ import (
 	"github.com/forceu/gokapi/internal/storage/filesystem"
 	"github.com/forceu/gokapi/internal/storage/filesystem/s3filesystem/aws"
 	"github.com/forceu/gokapi/internal/storage/processingstatus"
+	"github.com/forceu/gokapi/internal/storage/transferlog"
 	"github.com/forceu/gokapi/internal/webserver/api/mutex/apimutex"
 	"github.com/forceu/gokapi/internal/webserver/downloadstatus"
 	"github.com/forceu/gokapi/internal/webserver/headers"
@@ -651,11 +653,19 @@ func ServeFile(file models.File, w http.ResponseWriter, r *http.Request, forceDo
 		// If non-blocking, we are not setting a download complete status as there is no reliable way to
 		// confirm that the file has been completely downloaded. It expires automatically after 24 hours.
 		statusId := downloadstatus.SetDownload(file)
+		// The redirect mode cannot be audited: only blocking proxy responses go through the tracker.
+		var tracker *transferlog.Tracker
+		if isAwsProxyDownload() {
+			expectedBytes := transferlog.ExpectedBytesForRange(r, file.SizeBytes)
+			tracker = transferlog.NewTracker(w, r, file, expectedBytes)
+			w = tracker
+		}
 		isBlocking, err := aws.ServeFile(w, r, file, forceDownload, forceDecryption)
 		// TODO chances are high that an error is returned here, we should consider proper output
 		helper.Check(err)
 		if isBlocking {
 			downloadstatus.SetComplete(statusId)
+			saveTransferRecordIfComplete(tracker)
 		}
 		return true
 	}
@@ -673,19 +683,53 @@ func ServeFile(file models.File, w http.ResponseWriter, r *http.Request, forceDo
 		}
 	}
 	statusId := downloadstatus.SetDownload(file)
-	headers.Write(file, w, forceDownload, false)
+	// Encrypted files are streamed through a decrypting reader that cannot
+	// seek, so a Range request is not honoured and the complete plaintext is
+	// sent. Only the unencrypted ServeContent path supports partial responses.
+	var expectedBytes int64
 	if file.Encryption.IsEncrypted && !file.RequiresClientDecryption() {
-		err = encryption.DecryptReader(file.Encryption, fileHandler, w)
+		expectedBytes = file.SizeBytes
+	} else {
+		expectedBytes = transferlog.ExpectedBytesForRange(r, file.SizeBytes)
+	}
+	tracker := transferlog.NewTracker(w, r, file, expectedBytes)
+	headers.Write(file, tracker, forceDownload, false)
+	if file.Encryption.IsEncrypted && !file.RequiresClientDecryption() {
+		err = encryption.DecryptReader(file.Encryption, fileHandler, tracker)
 		if err != nil {
-			_, _ = w.Write([]byte("Error decrypting file"))
 			fmt.Println(err)
+			// A write error at this point is almost always a disconnected client;
+			// the incomplete response must not be recorded as a successful transfer.
+			saveTransferRecordIfComplete(tracker)
+			downloadstatus.SetComplete(statusId)
 			return true
 		}
 	} else {
-		http.ServeContent(w, r, file.Name, time.Now(), fileHandler)
+		http.ServeContent(tracker, r, file.Name, time.Now(), fileHandler)
 	}
 	downloadstatus.SetComplete(statusId)
+	saveTransferRecordIfComplete(tracker)
 	return true
+}
+
+// saveTransferRecordIfComplete persists the tracker's record only if the
+// response was a complete, successful 200/206 transfer. Zero-byte responses,
+// disconnected clients and incomplete transfers are not recorded.
+func saveTransferRecordIfComplete(tracker *transferlog.Tracker) {
+	if tracker == nil {
+		return
+	}
+	record, ok := tracker.Finalize()
+	if ok {
+		database.SaveTransferRecord(record)
+	}
+}
+
+// isAwsProxyDownload returns true if the S3 backend serves files through the
+// server instead of redirecting the client to a presigned URL.
+func isAwsProxyDownload() bool {
+	config, ok := cloudconfig.Load()
+	return ok && config.Aws.ProxyDownload
 }
 
 // Returns the filename if unique or a new filename in the format "Name (x).ext"
@@ -829,6 +873,7 @@ func CleanUp(periodic bool) {
 			if element.HotlinkId != "" {
 				database.DeleteHotlink(element.HotlinkId)
 			}
+			database.DeleteTransferRecords(element.Id)
 			database.DeleteMetaData(key)
 			wasItemDeleted = true
 		}

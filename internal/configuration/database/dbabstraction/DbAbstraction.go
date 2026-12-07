@@ -76,6 +76,15 @@ type Database interface {
 	// GetDownloadsRemaining returns the remaining downloads of a file that does not implement UnlimitedDownloads
 	GetDownloadsRemaining(id string) int
 
+	// SaveTransferRecord stores the audit record of a successful transfer, keeping the per-file history bounded
+	SaveTransferRecord(record models.TransferRecord)
+	// GetTransferRecords returns all stored transfer records of a file, newest first
+	GetTransferRecords(fileId string) []models.TransferRecord
+	// DeleteTransferRecords removes all transfer records associated with a file
+	DeleteTransferRecords(fileId string)
+	// CountTransferRecords returns the number of stored transfer records for a file
+	CountTransferRecords(fileId string) int
+
 	// GetSession returns the session with the given ID or false if not a valid ID
 	GetSession(id string) (models.Session, bool)
 	// SaveSession stores the given session. After the expiry passed, it will be deleted automatically

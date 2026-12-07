@@ -231,6 +231,29 @@ func GetDownloadsRemaining(id string) int {
 	return db.GetDownloadsRemaining(id)
 }
 
+// Transfer Records Section
+
+// SaveTransferRecord stores the audit record of a successful transfer. The
+// per-file history is automatically kept bounded.
+func SaveTransferRecord(record models.TransferRecord) {
+	db.SaveTransferRecord(record)
+}
+
+// GetTransferRecords returns all stored transfer records of a file, newest first
+func GetTransferRecords(fileId string) []models.TransferRecord {
+	return db.GetTransferRecords(fileId)
+}
+
+// DeleteTransferRecords removes all transfer records associated with a file
+func DeleteTransferRecords(fileId string) {
+	db.DeleteTransferRecords(fileId)
+}
+
+// CountTransferRecords returns the number of stored transfer records for a file
+func CountTransferRecords(fileId string) int {
+	return db.CountTransferRecords(fileId)
+}
+
 // Session Section
 
 // GetSession returns the session with the given ID or false if not a valid ID

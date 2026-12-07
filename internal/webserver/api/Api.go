@@ -631,6 +631,37 @@ func apiListSingle(w http.ResponseWriter, r requestParser, user models.User, _ m
 	_, _ = w.Write(result)
 }
 
+// apiListTransferRecords returns the bounded history of successful transfer
+// records for a file. Only the owner of the file may read its records; users
+// with the permission to see other uploads still cannot inspect transfer logs
+// of files they do not own.
+func apiListTransferRecords(w http.ResponseWriter, r requestParser, user models.User, _ models.ApiKey) {
+	request, ok := r.(*paramFilesTransferRecords)
+	if !ok {
+		panic("invalid parameter passed")
+	}
+	file, ok := storage.GetFile(request.Id)
+	if !ok {
+		sendError(w, http.StatusNotFound, errorcodes.NotFound, "File not found")
+		return
+	}
+	if file.UserId != user.Id {
+		sendError(w, http.StatusUnauthorized, errorcodes.NoPermission, "No permission to view transfer records")
+		return
+	}
+	records := database.GetTransferRecords(request.Id)
+	output := make([]models.TransferRecordOutput, 0, len(records))
+	for _, record := range records {
+		output = append(output, record.ToOutput())
+	}
+	result, err := json.Marshal(struct {
+		FileId  string                        `json:"FileId"`
+		Records []models.TransferRecordOutput `json:"Records"`
+	}{FileId: request.Id, Records: output})
+	helper.Check(err)
+	_, _ = w.Write(result)
+}
+
 func apiDownloadSingle(w http.ResponseWriter, r requestParser, user models.User, _ models.ApiKey) {
 	request, ok := r.(*paramFilesDownloadSingle)
 	if !ok {

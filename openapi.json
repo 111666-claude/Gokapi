@@ -387,6 +387,48 @@
         }
       }
     },
+    "/files/transfers/{id}": {
+      "get": {
+        "tags": [
+          "files"
+        ],
+        "summary": "Get successful transfer records by file ID",
+        "description": "Returns the bounded history of successful transfer records for a file (at most 50 entries, newest first), containing request ID, timestamp, bytes actually sent, HTTP status and an anonymised client identifier. Only the owner of the file may retrieve its transfer records; users with the LIST permission still cannot read records of files they do not own. Requires API permission VIEW.",
+        "operationId": "listtransfers",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            },
+            "description": "ID of the file whose transfer records are requested"
+          }
+        ],
+        "security": [
+          {
+            "apikey": [
+              "VIEW"
+            ]
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Operation successful"
+          },
+          "400": {
+            "description": "Invalid input"
+          },
+          "401": {
+            "description": "Invalid API key provided, missing VIEW permission or the file is owned by a different user"
+          },
+          "404": {
+            "description": "Invalid ID provided or file has expired"
+          }
+        }
+      }
+    },
     "/chunk/add": {
       "post": {
         "tags": [
