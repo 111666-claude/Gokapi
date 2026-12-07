@@ -757,26 +757,42 @@ func apiChangeFileOwner(w http.ResponseWriter, r requestParser, user models.User
 		panic("invalid parameter passed")
 	}
 
-	apimutex.Lock(apimutex.TypeMetaData, request.Id)
-	defer apimutex.Unlock(apimutex.TypeMetaData, request.Id)
-
-	file, ok := storage.GetFile(request.Id)
-	if !ok {
-		sendError(w, http.StatusNotFound, errorcodes.NotFound, "Invalid id provided.")
-		return
-	}
+	// The route is marked AdminOnly, so Process has already verified that the caller
+	// has an administrator/super-administrator rank and that the API key carries the
+	// EDIT permission. In addition the delegated "edit other uploads" user permission
+	// is required, matching the documented contract of this endpoint.
 	if !user.HasPermission(models.UserPermEditOtherUploads) {
-		sendError(w, http.StatusUnauthorized, errorcodes.NoPermission, "No permission to edit this file")
+		sendError(w, http.StatusUnauthorized, errorcodes.NoPermission, "No permission to transfer file ownership.")
 		return
 	}
-	_, exists := database.GetUser(request.NewOwner)
-	if !exists {
-		sendError(w, http.StatusBadRequest, errorcodes.NotFound, "User does not exist")
+
+	// HandoverFile verifies the identities of both parties (the recorded/current owner
+	// and the requested successor), asserts request.OldOwner against the record when
+	// supplied, serializes against concurrent downloads/edits and commits the ownership
+	// change atomically. Only UserId is written; the public link, password, expiry and
+	// download counters are preserved.
+	result, err := storage.HandoverFile(request.Id, request.OldOwner, request.NewOwner)
+	if err != nil {
+		switch {
+		case errors.Is(err, storage.ErrHandoverFileNotFound):
+			sendError(w, http.StatusNotFound, errorcodes.NotFound, "Invalid file ID provided.")
+		case errors.Is(err, storage.ErrHandoverNewOwnerMissing):
+			// Keep the wording and error code of the original endpoint contract.
+			sendError(w, http.StatusBadRequest, errorcodes.NotFound, "User does not exist")
+		case errors.Is(err, storage.ErrHandoverOldOwnerMissing):
+			sendError(w, http.StatusBadRequest, errorcodes.NotFound, "The current owner of the file does not exist")
+		case errors.Is(err, storage.ErrHandoverOldOwnerMismatch):
+			sendError(w, http.StatusBadRequest, errorcodes.InvalidUserInput, err.Error())
+		case errors.Is(err, storage.ErrHandoverSameOwner):
+			sendError(w, http.StatusBadRequest, errorcodes.InvalidUserInput, "The new owner is already the current owner of the file.")
+		default:
+			sendError(w, http.StatusInternalServerError, errorcodes.InternalServer, err.Error())
+		}
 		return
 	}
-	file.UserId = request.NewOwner
-	database.SaveMetaData(file)
-	outputFileApiInfo(w, file)
+
+	logging.LogChangeOwner(result.File, result.OldOwner, result.NewOwner, user)
+	outputFileApiInfo(w, result.File)
 }
 
 func apiReplaceFile(w http.ResponseWriter, r requestParser, user models.User, apikey models.ApiKey) {

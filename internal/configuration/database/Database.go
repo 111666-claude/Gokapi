@@ -216,6 +216,12 @@ func SaveMetaData(file models.File) {
 	db.SaveMetaData(file)
 }
 
+// ChangeFileOwner atomically reassigns the owner of a single file without modifying any
+// other metadata. It returns the updated file or false if the ID is not valid.
+func ChangeFileOwner(id string, newUserId int) (models.File, bool) {
+	return db.ChangeFileOwner(id, newUserId)
+}
+
 // DeleteMetaData deletes information about a file
 func DeleteMetaData(id string) {
 	db.DeleteMetaData(id)

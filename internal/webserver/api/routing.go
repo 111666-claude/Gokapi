@@ -371,10 +371,31 @@ func (p *paramFilesAdd) ProcessParameter(r *http.Request) error {
 type paramFilesChangeOwner struct {
 	Id           string `header:"id" required:"true"`
 	NewOwner     int    `header:"newOwner" required:"true"`
+	OldOwner     int    `header:"oldOwner"`
 	foundHeaders map[string]bool
 }
 
-func (p *paramFilesChangeOwner) ProcessParameter(_ *http.Request) error {
+// alternativeOldOwnerHeaders allows callers that already name the departing holder
+// differently to assert the source identity; "oldOwner" is the canonical header that
+// is documented in the OpenAPI specification.
+var alternativeOldOwnerHeaders = []string{"currentOwner", "fromOwner", "oldUserId", "currentUserId"}
+
+func (p *paramFilesChangeOwner) ProcessParameter(r *http.Request) error {
+	if p.foundHeaders != nil && p.foundHeaders["oldOwner"] {
+		return nil
+	}
+	for _, headerName := range alternativeOldOwnerHeaders {
+		value := r.Header.Get(headerName)
+		if value == "" {
+			continue
+		}
+		oldOwner, err := parseHeaderInt(r, headerName)
+		if err != nil {
+			return errors.New("invalid value in header " + headerName + " supplied")
+		}
+		p.OldOwner = oldOwner
+		return nil
+	}
 	return nil
 }
 

@@ -69,6 +69,10 @@ type Database interface {
 	GetMetaDataById(id string) (models.File, bool)
 	// SaveMetaData stores the metadata of a file to the disk
 	SaveMetaData(file models.File)
+	// ChangeFileOwner atomically changes only the UserId column of a file and returns the
+	// updated metadata. All other fields (password, expiry, download counters, links) are
+	// left untouched. Returns false if the file does not exist.
+	ChangeFileOwner(id string, newUserId int) (models.File, bool)
 	// DeleteMetaData deletes information about a file
 	DeleteMetaData(id string)
 	// IncreaseDownloadCount increases the download count of a file, preventing race conditions

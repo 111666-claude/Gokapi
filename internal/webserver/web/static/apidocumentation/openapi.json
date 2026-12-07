@@ -1087,8 +1087,8 @@
         "tags": [
           "files"
         ],
-        "summary": "Changes the owner of an existing file",
-        "description": "This API call changes the owner of an existing owner to the new owner id. Requires API permission EDIT and the user must be an administrator or super-administrator. The user needs to have the user permission EDIT",
+        "summary": "Hand over a single file to another user",
+        "description": "Controlled single-file ownership handover for an administrator when a team member leaves. The file ID and its existing public link are kept unchanged: the password, expiry, download limits and download count are preserved. Requires API permission EDIT and the caller must be an administrator or super-administrator with the user permission PERM_EDIT (edit other uploads). The current owner is taken from the file record; if the optional oldOwner header is supplied it must match the recorded owner. The new owner must be an existing, different user. The ownership change is atomic and serialized against concurrent downloads.",
         "operationId": "changeowner",
         "security": [
           {
@@ -1102,7 +1102,7 @@
             "name": "id",
             "in": "header",
             "required": true,
-            "description": "ID of file to be edited",
+            "description": "ID of the file to hand over. The public download link based on this ID stays valid.",
             "schema": {
               "type": "string"
             }
@@ -1111,7 +1111,16 @@
             "name": "newOwner",
             "in": "header",
             "required": true,
-            "description": "User ID of the new owner",
+            "description": "User ID of the successor who becomes the sole owner for listing, modifying and deleting the file",
+            "schema": {
+              "type": "integer"
+            }
+          },
+          {
+            "name": "oldOwner",
+            "in": "header",
+            "required": false,
+            "description": "User ID of the departing current owner. If set, it must match the owner recorded on the file, otherwise the handover is rejected.",
             "schema": {
               "type": "integer"
             }
@@ -1119,7 +1128,7 @@
         ],
         "responses": {
           "200": {
-            "description": "Operation successful",
+            "description": "Operation successful; returns the updated file metadata with UploaderId set to newOwner",
             "content": {
               "application/json": {
                 "schema": {
@@ -1129,10 +1138,10 @@
             }
           },
           "400": {
-            "description": "Invalid input"
+            "description": "Invalid input, unknown user, oldOwner does not match the recorded owner, or newOwner is the current owner"
           },
           "401": {
-            "description": "Invalid API key provided for authentication or API key does not have the required permission"
+            "description": "Invalid API key provided for authentication, API key does not have the required permission, or caller is not an administrator with the required user permission"
           },
           "404": {
             "description": "Invalid ID provided or file has expired"

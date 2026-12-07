@@ -82,6 +82,16 @@ func (p DatabaseProvider) SaveMetaData(file models.File) {
 	p.setHashMap(p.buildArgs(prefixMetaData + file.Id).AddFlat(marshalledFile))
 }
 
+// ChangeFileOwner updates only the UserId hash field of the given file and returns the
+// refreshed metadata. All other fields (password, expiry, counters) remain unchanged.
+func (p DatabaseProvider) ChangeFileOwner(id string, newUserId int) (models.File, bool) {
+	if _, ok := p.GetMetaDataById(id); !ok {
+		return models.File{}, false
+	}
+	p.setHashmapField(prefixMetaData+id, "UserId", newUserId)
+	return p.GetMetaDataById(id)
+}
+
 // DeleteMetaData deletes information about a file
 func (p DatabaseProvider) DeleteMetaData(id string) {
 	p.deleteKey(prefixMetaData + id)

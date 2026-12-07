@@ -213,6 +213,19 @@ func (p *paramFilesChangeOwner) ParseRequest(r *http.Request) error {
 		}
 	}
 
+	// RequestParser header value "oldOwner", required: false
+	exists, err = checkHeaderExists(r, "oldOwner", false, false)
+	if err != nil {
+		return err
+	}
+	p.foundHeaders["oldOwner"] = exists
+	if exists {
+		p.OldOwner, err = parseHeaderInt(r, "oldOwner")
+		if err != nil {
+			return fmt.Errorf("invalid value in header oldOwner supplied")
+		}
+	}
+
 	return p.ProcessParameter(r)
 }
 

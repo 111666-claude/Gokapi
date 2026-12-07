@@ -305,6 +305,14 @@ func LogEdit(file models.File, user models.User) {
 	createLogEntry(categoryEdit, fmt.Sprintf("%s, ID %s, edited by %s (user #%d)", file.Name, file.Id, user.Name, user.Id), false)
 }
 
+// LogChangeOwner adds an audit log entry when a single file is handed over from one
+// user to another by an administrator. Non-Blocking
+func LogChangeOwner(file models.File, oldOwner, newOwner, admin models.User) {
+	createLogEntry(categoryEdit, fmt.Sprintf(
+		"%s, ID %s, ownership handed over from %s (user #%d) to %s (user #%d) by admin %s (user #%d)",
+		file.Name, file.Id, oldOwner.Name, oldOwner.Id, newOwner.Name, newOwner.Id, admin.Name, admin.Id), false)
+}
+
 // LogCreateFileRequest adds a log entry when a file request was added. Non-Blocking
 func LogCreateFileRequest(fr models.FileRequest, user models.User) {
 	createLogEntry(categoryEdit, fmt.Sprintf("File request %s (%s) created by %s (user #%d)", fr.Id, fr.Name, user.Name, user.Id), false)

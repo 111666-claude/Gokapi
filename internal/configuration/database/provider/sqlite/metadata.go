@@ -150,6 +150,24 @@ func (p DatabaseProvider) SaveMetaData(file models.File) {
 	helper.Check(err)
 }
 
+// ChangeFileOwner updates only the UserId column of the given file in a single atomic
+// statement and returns the refreshed metadata. Unlike SaveMetaData it never rewrites
+// the other columns, so concurrent download-counter updates cannot be overwritten.
+func (p DatabaseProvider) ChangeFileOwner(id string, newUserId int) (models.File, bool) {
+	result, err := p.sqliteDb.Exec(`UPDATE FileMetaData SET UserId = ? WHERE Id = ?`, newUserId, id)
+	if err != nil {
+		helper.Check(err)
+	}
+	rowsAffected, err := result.RowsAffected()
+	if err != nil {
+		helper.Check(err)
+	}
+	if rowsAffected == 0 {
+		return models.File{}, false
+	}
+	return p.GetMetaDataById(id)
+}
+
 // IncreaseDownloadCount increases the download count of a file atomically
 func (p DatabaseProvider) IncreaseDownloadCount(id string, decreaseRemainingDownloads bool) {
 	if decreaseRemainingDownloads {
