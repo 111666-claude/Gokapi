@@ -41,4 +41,6 @@ const (
 	UnsupportedFile
 	// ResourceCanNotBeEdited is returned when a resource cannot be edited
 	ResourceCanNotBeEdited
+	// FilePendingReview is returned when a file is awaiting manual approval and public access is therefore refused
+	FilePendingReview
 )

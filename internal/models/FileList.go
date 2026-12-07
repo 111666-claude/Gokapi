@@ -10,6 +10,22 @@ import (
 	"github.com/jinzhu/copier"
 )
 
+// Review status of a file that was uploaded through a file request with manual approval enabled.
+// Files uploaded through file requests without approval keep the default value ReviewNone.
+const (
+	// ReviewNone is the default for files that are not subject to a manual review
+	ReviewNone ReviewStatus = 0
+	// ReviewPending means that the file is awaiting the owner's approval. Public downloads are refused.
+	ReviewPending ReviewStatus = 1
+	// ReviewApproved means that the owner has approved the file, making it available like a regular upload
+	ReviewApproved ReviewStatus = 2
+	// ReviewRejected means that the owner has rejected the file. The storage object will be removed.
+	ReviewRejected ReviewStatus = 3
+)
+
+// ReviewStatus contains the moderation state of a file uploaded through a file request
+type ReviewStatus int
+
 // File is a struct used for saving information about an uploaded file
 type File struct {
 	Id                      string         `json:"Id" redis:"Id"`                                 // The internal ID of the file
@@ -28,6 +44,7 @@ type File struct {
 	DownloadsRemaining      int            `json:"DownloadsRemaining" redis:"DownloadsRemaining"` // The remaining downloads for this file
 	DownloadCount           int            `json:"DownloadCount" redis:"DownloadCount"`           // The number of times the file has been downloaded
 	UserId                  int            `json:"UserId" redis:"UserId"`                         // The user ID of the uploader
+	Review                  ReviewStatus   `json:"Review" redis:"Review"`                         // Review state for files uploaded through a moderated file request
 	Encryption              EncryptionInfo `json:"Encryption" redis:"-"`                          // If the file is encrypted, this stores all info for decrypting
 	UnlimitedDownloads      bool           `json:"UnlimitedDownloads" redis:"UnlimitedDownloads"` // True if the uploader did not limit the downloads
 	UnlimitedTime           bool           `json:"UnlimitedTime" redis:"UnlimitedTime"`           // True if the uploader did not limit the time
@@ -59,6 +76,8 @@ type FileApiOutput struct {
 	IsSavedOnLocalStorage        bool   `json:"IsSavedOnLocalStorage"`        // True if the file does not use cloud storage
 	IsPendingDeletion            bool   `json:"IsPendingDeletion"`            // True if the file is about to be deleted
 	IsFileRequest                bool   `json:"IsFileRequest"`                // True if the file belongs to a file request
+	ReviewStatus                 int    `json:"ReviewStatus"`                 // Review state of the file (0=none, 1=pending, 2=approved, 3=rejected)
+	IsPendingReview              bool   `json:"IsPendingReview"`              // True if the file is awaiting approval before it can be shared publicly
 	UploaderId                   int    `json:"UploaderId"`                   // The user ID of the uploader
 }
 
@@ -78,6 +97,17 @@ func (f *File) IsLocalStorage() bool {
 // IsPendingForDeletion returns true if the file is pending to be deleted
 func (f *File) IsPendingForDeletion() bool {
 	return f.PendingDeletion != 0
+}
+
+// IsPendingReview returns true if the file has been uploaded to a moderated file request
+// and has not been approved or rejected yet
+func (f *File) IsPendingReview() bool {
+	return f.Review == ReviewPending
+}
+
+// IsReviewable returns true if the file belongs to a file request that requires a manual review
+func (f *File) IsReviewable() bool {
+	return f.IsFileRequest() && f.Review != ReviewNone
 }
 
 // ToFileApiOutput returns a JSON object without sensitive information
@@ -101,6 +131,8 @@ func (f *File) ToFileApiOutput(serverUrl string, useFilenameInUrl bool) (FileApi
 		result.UploaderId = f.UserId
 	}
 	result.IsPendingDeletion = f.IsPendingForDeletion()
+	result.ReviewStatus = int(f.Review)
+	result.IsPendingReview = f.IsPendingReview()
 	result.FileRequestId = f.UploadRequestId
 	result.ExpireAtString = time.Unix(f.ExpireAt, 0).UTC().Format("2006-01-02 15:04:05")
 

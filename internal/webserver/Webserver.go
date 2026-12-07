@@ -247,6 +247,10 @@ func redirectFromFilename(w http.ResponseWriter, r *http.Request) {
 		redirect(w, r, "../../error")
 		return
 	}
+	if file.IsPendingReview() && !isPreviewAllowed(r, file) {
+		redirect(w, r, "../../error")
+		return
+	}
 
 	config := configuration.Get()
 	err := templateFolder.ExecuteTemplate(w, "redirect_filename", redirectValues{
@@ -573,6 +577,10 @@ func showDownload(w http.ResponseWriter, r *http.Request) {
 		redirect(w, r, "error")
 		return
 	}
+	if file.IsPendingReview() && !isPreviewAllowed(r, file) {
+		redirect(w, r, "error")
+		return
+	}
 
 	config := configuration.Get()
 
@@ -645,7 +653,7 @@ func showHotlink(w http.ResponseWriter, r *http.Request) {
 	hotlinkId = strings.Replace(hotlinkId, "/h/", "", 1)
 	addNoCacheHeader(w)
 	file, ok := storage.GetFileByHotlink(hotlinkId)
-	if !ok || file.IsFileRequest() {
+	if !ok || file.IsFileRequest() || file.IsPendingReview() {
 		w.Header().Set("Content-Type", "image/svg+xml")
 		_, _ = w.Write(imageExpiredPicture)
 		return
@@ -1069,6 +1077,10 @@ func downloadPresigned(w http.ResponseWriter, r *http.Request) {
 			responseError(w, storage.ErrorFileNotFound)
 			return
 		}
+		if storedFile.IsPendingReview() && !isPreviewAllowed(r, storedFile) {
+			responseError(w, storage.ErrorFileNotFound)
+			return
+		}
 		files = append(files, storedFile)
 	}
 	presign.Delete(presignedUrl.Id)
@@ -1091,6 +1103,14 @@ func serveFile(id string, isRootUrl bool, w http.ResponseWriter, r *http.Request
 	savedFile, ok := storage.GetFile(id)
 
 	if !ok || savedFile.IsFileRequest() {
+		if isRootUrl {
+			redirect(w, r, "error")
+		} else {
+			redirect(w, r, "../../error")
+		}
+		return
+	}
+	if savedFile.IsPendingReview() && !isPreviewAllowed(r, savedFile) {
 		if isRootUrl {
 			redirect(w, r, "error")
 		} else {
@@ -1191,6 +1211,16 @@ func addCacheHeader(w http.ResponseWriter) {
 	w.Header().Set("cdn-cache-control", "public, max-age=36000")
 	w.Header().Set("Cloudflare-CDN-Cache-Control", "public, max-age=36000")
 	w.Header().Set("cache-control", "public, max-age=36000")
+}
+
+// isPreviewAllowed returns true if the request is made by the owner of a file awaiting review
+// or by an administrator who is allowed to view other users' uploads. Public visitors are refused.
+func isPreviewAllowed(r *http.Request, file models.File) bool {
+	user, err := authentication.GetUserFromRequest(r)
+	if err != nil {
+		return false
+	}
+	return user.Id == file.UserId || user.HasPermission(models.UserPermListOtherUploads)
 }
 
 // A view containing parameters for a generic template

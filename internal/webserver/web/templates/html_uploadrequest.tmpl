@@ -57,7 +57,7 @@
                                 
                                 <button id="copy-{{ .Id }}" type="button" data-clipboard-text="{{ $.ServerUrl }}publicUpload?id={{ .Id }}&key={{ .ApiKey }}" class="copyurl btn btn-outline-light btn-sm" onclick="showToast(1000);" title="Copy URL"><i class="bi bi-copy"></i></button>
                                 
-		                        <button id="edit-{{ .Id }}" type="button" title="Edit request" class="btn btn-outline-light btn-sm" onclick="editFileRequest('{{ .Id }}', '{{ .Name }}', {{ .MaxFiles }}, {{ .MaxSize }}, {{ .Expiry }}, '{{ .Notes }}')">
+		                        <button id="edit-{{ .Id }}" type="button" title="Edit request" class="btn btn-outline-light btn-sm" onclick="editFileRequest('{{ .Id }}', '{{ .Name }}', {{ .MaxFiles }}, {{ .MaxSize }}, {{ .Expiry }}, '{{ .Notes }}', {{ .RequireApproval }})">
 		                        	<i class="bi bi-pencil"></i></button>
                                 
                                 
@@ -79,6 +79,9 @@
 					  <a href="#" id="cell-name-{{ .Id }}" class="text-decoration-none text-light" onClick="downloadFileWithPresign('{{ .Id }}');">
 					    {{ .Name }}
 					  </a>
+					  {{ if .IsPendingReview }}
+					  <span class="badge bg-warning text-dark ms-2" id="review-badge-{{ .Id }}">Pending review</span>
+					  {{ end }}
 					</div>
 
 					<div class="small me-3 text-nowrap text-light">
@@ -92,6 +95,24 @@
 					  <i class="bi bi-download"></i>
 					</button>
 					
+					{{ if .IsPendingReview }}
+					<button id="button-approve-{{ .Id}}"
+					   type="button"
+					   title="Approve file"
+					   {{ if and (ne $.ActiveUser.Id .UserId) (not $.ActiveUser.HasPermissionEditOtherUploads) }}disabled{{ end }}
+					   class="btn btn-outline-success btn-sm"
+					   onclick="approveFileFr('{{ .Id }}', {{ .Review }})">
+					   <i class="bi bi-check-lg"></i>
+					</button>
+					<button id="button-reject-{{ .Id}}"
+					   type="button"
+					   title="Reject and delete file"
+					   {{ if and (ne $.ActiveUser.Id .UserId) (not $.ActiveUser.HasPermissionEditOtherUploads) }}disabled{{ end }}
+					   class="btn btn-outline-danger btn-sm"
+					   onclick="rejectFileFr('{{ .Id }}', {{ .Review }}, '{{$fileRequest.Id}}')">
+					   <i class="bi bi-x-lg"></i>
+					</button>
+					{{ end }}
 					<button id="button-delete-{{ .Id}}"
 					   type="button"
 					   title="Delete"
@@ -210,6 +231,14 @@
 		  <input type="text" id="mi_expiry" disabled class="form-control" aria-label="Expiry" aria-describedby="edit_expdate"  data-allow-regular-paste>
 		</div>
 		
+		<div class="input-group mb-3">
+			<div class="input-group-text">
+				<input type="checkbox" id="mc_approval" aria-label="Require approval" title="Require approval">
+			</div>
+			<span class="input-group-text modal-samesize-input-filerequest" id="mApproval">Require approval</span>
+			<span class="form-control-plaintext text-light small">Files stay hidden until you approve them</span>
+		</div>
+
 		<div class="input-group mb-3">
 	         <!-- Hidden checkbox to have same spacing -->
 	     	 <div class="input-group-text">

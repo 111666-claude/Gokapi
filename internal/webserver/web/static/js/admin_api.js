@@ -988,7 +988,7 @@ async function apiURequestDelete(id) {
 
 
 
-async function apiURequestSave(id, name, maxfiles, maxsize, expiry, notes) {
+async function apiURequestSave(id, name, maxfiles, maxsize, expiry, notes, requireApproval) {
     const apiUrl = './api/uploadrequest/save';
     const reqPerm = 'PERM_MANAGE_FILE_REQUESTS';
 
@@ -1012,6 +1012,7 @@ async function apiURequestSave(id, name, maxfiles, maxsize, expiry, notes) {
             'maxfiles': maxfiles,
             'maxsize': maxsize,
             'notes': 'base64:' + Base64.encode(notes),
+            'requireapproval': requireApproval,
         },
     };
 
@@ -1023,7 +1024,53 @@ async function apiURequestSave(id, name, maxfiles, maxsize, expiry, notes) {
         const data = await response.json();
         return data;
     } catch (error) {
-        console.error("Error in apiURequestDelete:", error);
+        console.error("Error in apiURequestSave:", error);
         throw error;
     }
+}
+
+async function apiURequestReview(endpoint, id, reviewVersion) {
+    const apiUrl = './api/uploadrequest/' + endpoint;
+    const reqPerm = 'PERM_MANAGE_FILE_REQUESTS';
+
+    let token;
+    try {
+        token = await getToken(reqPerm, false);
+    } catch (error) {
+        console.error("Unable to gain permission token:", error);
+        throw error;
+    }
+
+    const requestOptions = {
+        method: 'POST',
+        headers: {
+            'Content-Type': 'application/json',
+            'apikey': token,
+            'id': id,
+            'reviewversion': reviewVersion
+        },
+    };
+
+    const response = await fetch(apiUrl, requestOptions);
+    if (!response.ok) {
+        let message = `Request failed with status: ${response.status}`;
+        try {
+            const errorBody = await response.json();
+            if (errorBody.ErrorMessage) {
+                message = errorBody.ErrorMessage;
+            }
+        } catch (parseError) {
+            console.error("Unable to parse error response:", parseError);
+        }
+        throw new Error(message);
+    }
+    return response;
+}
+
+async function apiURequestApprove(id, reviewVersion) {
+    return apiURequestReview('approve', id, reviewVersion);
+}
+
+async function apiURequestReject(id, reviewVersion) {
+    return apiURequestReview('reject', id, reviewVersion);
 }

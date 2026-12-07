@@ -202,6 +202,18 @@ var routes = []apiRoute{
 		RequestParser: &paramURequestSave{},
 	},
 	{
+		Url:           "/uploadrequest/approve",
+		ApiPerm:       models.ApiPermManageFileRequests,
+		execution:     apiURequestApprove,
+		RequestParser: &paramURequestReview{},
+	},
+	{
+		Url:           "/uploadrequest/reject",
+		ApiPerm:       models.ApiPermManageFileRequests,
+		execution:     apiURequestReject,
+		RequestParser: &paramURequestReview{},
+	},
+	{
 		Url:           "/uploadrequest/delete",
 		ApiPerm:       models.ApiPermManageFileRequests | models.ApiPermDelete,
 		execution:     apiURequestDelete,
@@ -780,17 +792,19 @@ func (p *paramURequestDelete) ProcessParameter(_ *http.Request) error {
 }
 
 type paramURequestSave struct {
-	Id            string `header:"id"`
-	Name          string `header:"name" supportBase64:"true"`
-	Notes         string `header:"notes" supportBase64:"true"`
-	Expiry        int64  `header:"expiry"`
-	MaxFiles      int    `header:"maxfiles"`
-	MaxSizeMb     int    `header:"maxsize"`
-	IsNameSet     bool
-	IsExpirySet   bool
-	IsMaxFilesSet bool
-	IsMaxSizeSet  bool
-	IsNotesSet    bool
+	Id              string `header:"id"`
+	Name            string `header:"name" supportBase64:"true"`
+	Notes           string `header:"notes" supportBase64:"true"`
+	Expiry          int64  `header:"expiry"`
+	MaxFiles        int    `header:"maxfiles"`
+	MaxSizeMb       int    `header:"maxsize"`
+	RequireApproval bool   `header:"requireapproval"`
+	IsNameSet       bool
+	IsExpirySet     bool
+	IsMaxFilesSet   bool
+	IsMaxSizeSet    bool
+	IsNotesSet      bool
+	IsApprovalSet   bool
 
 	foundHeaders map[string]bool
 }
@@ -811,6 +825,19 @@ func (p *paramURequestSave) ProcessParameter(_ *http.Request) error {
 	if p.foundHeaders["notes"] {
 		p.IsNotesSet = true
 	}
+	if p.foundHeaders["requireapproval"] {
+		p.IsApprovalSet = true
+	}
+	return nil
+}
+
+type paramURequestReview struct {
+	Id            string `header:"id" required:"true"`
+	ReviewVersion int    `header:"reviewversion" required:"true"`
+	foundHeaders  map[string]bool
+}
+
+func (p *paramURequestReview) ProcessParameter(_ *http.Request) error {
 	return nil
 }
 

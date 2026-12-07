@@ -543,6 +543,7 @@ func apiChunkUploadRequestComplete(w http.ResponseWriter, r requestParser, user 
 	uploadParams := fileupload.CreateUploadConfig(0,
 		0, "", true, true,
 		false, request.FileSize, fileRequest.Id)
+	uploadParams.PendingReview = fileRequest.RequireApproval
 	if request.IsNonBlocking {
 		go doBlockingPartCompleteChunk(nil, request.Uuid, request.FileHeader, user, uploadParams)
 		_, _ = io.WriteString(w, "{\"result\":\"OK\"}")
@@ -675,6 +676,11 @@ func apiDownloadZip(w http.ResponseWriter, r requestParser, user models.User, _ 
 				sendError(w, http.StatusUnauthorized, errorcodes.NoPermission, "No permission to download file request")
 				return
 			}
+			if storage.IsDownloadBlockedByReview(file, user) {
+				w.Header().Set("Content-Type", "application/json; charset=UTF-8")
+				sendError(w, http.StatusForbidden, errorcodes.FilePendingReview, "A file of this request is awaiting approval and cannot be downloaded yet")
+				return
+			}
 			if file.Encryption.IsEndToEndEncrypted {
 				w.Header().Set("Content-Type", "application/json; charset=UTF-8")
 				sendError(w, http.StatusBadRequest, errorcodes.EndToEndNotSupported, "End to end encryption is not supported")
@@ -714,6 +720,9 @@ func checkDownloadAllowed(fileId string, user models.User) (models.File, int, in
 	}
 	if file.UserId != user.Id && !user.HasPermission(models.UserPermListOtherUploads) {
 		return models.File{}, http.StatusUnauthorized, errorcodes.NoPermission, "no permission to download file"
+	}
+	if storage.IsDownloadBlockedByReview(file, user) {
+		return models.File{}, http.StatusForbidden, errorcodes.FilePendingReview, "file is awaiting approval and cannot be downloaded yet"
 	}
 	return file, 0, 0, ""
 }
@@ -1205,6 +1214,77 @@ func apiURequestDelete(w http.ResponseWriter, r requestParser, user models.User,
 	_, _ = w.Write([]byte("{\"result\":\"OK\"}"))
 }
 
+func apiURequestApprove(w http.ResponseWriter, r requestParser, user models.User, _ models.ApiKey) {
+	file, ok := checkReviewRequest(w, r, user)
+	if !ok {
+		return
+	}
+	request := r.(*paramURequestReview)
+	updated, err := filerequest.ApproveFile(file.Id, models.ReviewStatus(request.ReviewVersion))
+	if err != nil {
+		handleReviewError(w, err)
+		return
+	}
+	logging.LogEdit(updated, user)
+	outputFileApiInfo(w, updated)
+}
+
+func apiURequestReject(w http.ResponseWriter, r requestParser, user models.User, _ models.ApiKey) {
+	file, ok := checkReviewRequest(w, r, user)
+	if !ok {
+		return
+	}
+	request := r.(*paramURequestReview)
+	updated, err := filerequest.RejectFile(file.Id, models.ReviewStatus(request.ReviewVersion))
+	if err != nil {
+		handleReviewError(w, err)
+		return
+	}
+	logging.LogDelete(updated, user)
+	_, _ = w.Write([]byte(`{"result":"OK"}`))
+}
+
+// checkReviewRequest loads the file and verifies that it belongs to a moderated file request
+// and that the calling user is allowed to moderate it.
+func checkReviewRequest(w http.ResponseWriter, r requestParser, user models.User) (models.File, bool) {
+	request, ok := r.(*paramURequestReview)
+	if !ok {
+		panic("invalid parameter passed")
+	}
+	file, exists := database.GetMetaDataById(request.Id)
+	if !exists {
+		sendError(w, http.StatusNotFound, errorcodes.NotFound, "Invalid file ID provided.")
+		return models.File{}, false
+	}
+	if !file.IsReviewable() {
+		sendError(w, http.StatusBadRequest, errorcodes.UnsupportedFile, filerequest.ErrorFileNotReviewable.Error())
+		return models.File{}, false
+	}
+	fileRequest, exists := database.GetFileRequest(file.UploadRequestId)
+	if !exists {
+		sendError(w, http.StatusNotFound, errorcodes.NotFound, "FileRequest does not exist with the given ID")
+		return models.File{}, false
+	}
+	if fileRequest.UserId != user.Id && !user.HasPermission(models.UserPermEditOtherUploads) {
+		sendError(w, http.StatusUnauthorized, errorcodes.NoPermission, "No permission to review this file")
+		return models.File{}, false
+	}
+	return file, true
+}
+
+func handleReviewError(w http.ResponseWriter, err error) {
+	switch {
+	case errors.Is(err, storage.ErrorFileNotFound):
+		sendError(w, http.StatusNotFound, errorcodes.NotFound, "Invalid file ID provided.")
+	case errors.Is(err, filerequest.ErrorFileNotReviewable):
+		sendError(w, http.StatusBadRequest, errorcodes.UnsupportedFile, err.Error())
+	case errors.Is(err, filerequest.ErrorReviewVersionMismatch):
+		sendError(w, http.StatusConflict, errorcodes.ResourceCanNotBeEdited, err.Error())
+	default:
+		sendError(w, http.StatusInternalServerError, errorcodes.InternalServer, err.Error())
+	}
+}
+
 func isUserAllowedUnlimited(request *paramURequestSave, isNewRequest bool, user models.User) bool {
 	if user.IsAdmin() {
 		return true
@@ -1275,6 +1355,9 @@ func apiURequestSave(w http.ResponseWriter, r requestParser, user models.User, _
 	}
 	if request.IsNotesSet {
 		uploadRequest.Notes = request.Notes
+	}
+	if request.IsApprovalSet {
+		uploadRequest.RequireApproval = request.RequireApproval
 	}
 	database.SaveFileRequest(uploadRequest)
 	uploadRequest, ok = filerequest.Get(uploadRequest.Id)

@@ -124,6 +124,20 @@ func TestMetaData(t *testing.T) {
 	test.IsEqualInt(t, file.DownloadsRemaining, 4)
 	remaining := dbInstance.GetDownloadsRemaining(file.Id)
 	test.IsEqualInt(t, remaining, 4)
+
+	// The review state must survive a full save / load cycle and default to none
+	dbInstance.SaveMetaData(models.File{
+		Id:     "testreview",
+		Name:   "testreview",
+		Review: models.ReviewPending,
+	})
+	reviewFile, ok := dbInstance.GetMetaDataById("testreview")
+	test.IsEqualBool(t, ok, true)
+	test.IsEqualInt(t, int(reviewFile.Review), int(models.ReviewPending))
+	dbInstance.SaveMetaData(models.File{Id: "testreviewdefault", Name: "testreviewdefault"})
+	defaultFile, ok := dbInstance.GetMetaDataById("testreviewdefault")
+	test.IsEqualBool(t, ok, true)
+	test.IsEqualInt(t, int(defaultFile.Review), int(models.ReviewNone))
 	dbInstance.Close()
 	defer test.ExpectPanic(t)
 	_ = dbInstance.GetAllMetadata()
@@ -334,11 +348,12 @@ func TestSession(t *testing.T) {
 func TestFileRequest(t *testing.T) {
 	// Create first file request
 	req1 := models.FileRequest{
-		Id:           "req1",
-		Name:         "New file request",
-		UserId:       45564,
-		ApiKey:       "123",
-		CreationDate: time.Now().Unix(),
+		Id:              "req1",
+		Name:            "New file request",
+		UserId:          45564,
+		ApiKey:          "123",
+		CreationDate:    time.Now().Unix(),
+		RequireApproval: true,
 	}
 	dbInstance.SaveFileRequest(req1)
 
@@ -347,6 +362,14 @@ func TestFileRequest(t *testing.T) {
 	test.IsEqualBool(t, ok, true)
 	test.IsEqualString(t, request.Id, "req1")
 	test.IsEqualString(t, request.Name, "New file request")
+	test.IsEqualBool(t, request.RequireApproval, true)
+
+	// The review flag must survive a full save / load cycle
+	req1.RequireApproval = false
+	dbInstance.SaveFileRequest(req1)
+	request, ok = dbInstance.GetFileRequest("req1")
+	test.IsEqualBool(t, ok, true)
+	test.IsEqualBool(t, request.RequireApproval, false)
 
 	// Get invalid file request
 	_, ok = dbInstance.GetFileRequest("invalid")

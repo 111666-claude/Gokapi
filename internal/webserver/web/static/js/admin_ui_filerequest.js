@@ -175,12 +175,14 @@ function saveFileRequestDefaults() {
     } else {
         localStorage.setItem("fr_expiry", 0);
     }
+    localStorage.setItem("fr_approval", document.getElementById("mc_approval").checked ? "1" : "0");
 }
 
 function loadFileRequestDefaults() {
     const defaultMaxFiles = localStorage.getItem("fr_maxfiles");
     const defaultMaxSize = localStorage.getItem("fr_maxsize");
     let defaultExpiry = localStorage.getItem("fr_expiry");
+    const defaultApproval = localStorage.getItem("fr_approval") === "1";
 
     if (defaultExpiry !== "0" && defaultExpiry !== null) {
         let defaultDate = new Date(Date.now() + Number((defaultExpiry) * 1000));
@@ -188,11 +190,12 @@ function loadFileRequestDefaults() {
         defaultExpiry = Math.floor(defaultDate.getTime() / 1000);
     }
 
-    setModalValues("", "", defaultMaxFiles, defaultMaxSize, defaultExpiry, "");
+    setModalValues("", "", defaultMaxFiles, defaultMaxSize, defaultExpiry, "", defaultApproval);
 }
 
-function setModalValues(id, name, maxFiles, maxSize, expiry, notes) {
+function setModalValues(id, name, maxFiles, maxSize, expiry, notes, requireApproval) {
     document.getElementById("freqId").value = id;
+    document.getElementById("mc_approval").checked = requireApproval === true || requireApproval === "true";
 
     if (name === null) {
         document.getElementById("mFriendlyName").value = "";
@@ -271,8 +274,8 @@ function setModalValues(id, name, maxFiles, maxSize, expiry, notes) {
     document.getElementById("mNotes").value = notes;
 }
 
-function editFileRequest(id, name, maxFiles, maxSize, expiry, notes) {
-    setModalValues(id, name, maxFiles, maxSize, expiry, notes);
+function editFileRequest(id, name, maxFiles, maxSize, expiry, notes, requireApproval) {
+    setModalValues(id, name, maxFiles, maxSize, expiry, notes, requireApproval);
     document.getElementById("m_urequestlabel").innerText = "Edit File Request";
     $('#addEditModal').modal('show');
 
@@ -301,9 +304,10 @@ function saveFileRequest() {
     if (document.getElementById("mc_expiry").checked) {
         expiry = document.getElementById("mi_expiry").value;
     }
+    const requireApproval = document.getElementById("mc_approval").checked;
 
     buttonSave.disabled = true;
-    apiURequestSave(id, name, maxFiles, maxSize, expiry, notes)
+    apiURequestSave(id, name, maxFiles, maxSize, expiry, notes, requireApproval)
         .then(data => {
             document.getElementById("b_fr_save").disabled = false;
             insertOrReplaceFileRequest(data);
@@ -312,6 +316,48 @@ function saveFileRequest() {
             alert("Unable to save file request: " + error);
             console.error('Error:', error);
             document.getElementById("b_fr_save").disabled = false;
+        });
+}
+
+function approveFileFr(id, reviewVersion) {
+    const approveButton = document.getElementById("button-approve-" + id);
+    const rejectButton = document.getElementById("button-reject-" + id);
+    if (approveButton) approveButton.disabled = true;
+    if (rejectButton) rejectButton.disabled = true;
+    apiURequestApprove(id, reviewVersion)
+        .then(() => {
+            const badge = document.getElementById("review-badge-" + id);
+            if (badge) badge.remove();
+            if (approveButton) approveButton.remove();
+            if (rejectButton) rejectButton.remove();
+        })
+        .catch(error => {
+            alert("Unable to approve file: " + error);
+            console.error('Error:', error);
+            if (approveButton) approveButton.disabled = false;
+            if (rejectButton) rejectButton.disabled = false;
+        });
+}
+
+function rejectFileFr(id, reviewVersion, frId) {
+    const rejectButton = document.getElementById("button-reject-" + id);
+    if (rejectButton) rejectButton.disabled = true;
+    apiURequestReject(id, reviewVersion)
+        .then(() => {
+            const rowFileEntry = document.getElementById("cell-listupload-" + id);
+            if (rowFileEntry) {
+                rowFileEntry.classList.add("rowDeleting");
+                setTimeout(() => {
+                    rowFileEntry.remove();
+                }, 290);
+            }
+            changeFileCountFr(frId, -1);
+            updateDownloadButton(frId);
+        })
+        .catch(error => {
+            alert("Unable to reject file: " + error);
+            console.error('Error:', error);
+            if (rejectButton) rejectButton.disabled = false;
         });
 }
 

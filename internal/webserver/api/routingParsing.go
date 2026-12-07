@@ -1342,12 +1342,63 @@ func (p *paramURequestSave) ParseRequest(r *http.Request) error {
 		}
 	}
 
+	// RequestParser header value "requireapproval", required: false
+	exists, err = checkHeaderExists(r, "requireapproval", false, false)
+	if err != nil {
+		return err
+	}
+	p.foundHeaders["requireapproval"] = exists
+	if exists {
+		p.RequireApproval, err = parseHeaderBool(r, "requireapproval")
+		if err != nil {
+			return fmt.Errorf("invalid value in header requireapproval supplied")
+		}
+	}
+
 	return p.ProcessParameter(r)
 }
 
 // New returns a new instance of paramURequestSave struct
 func (p *paramURequestSave) New() requestParser {
 	return &paramURequestSave{}
+}
+
+// ParseRequest reads r and saves the passed header values in the paramURequestReview struct
+// In the end, ProcessParameter() is called
+func (p *paramURequestReview) ParseRequest(r *http.Request) error {
+	var err error
+	var exists bool
+	p.foundHeaders = make(map[string]bool)
+
+	// RequestParser header value "id", required: true
+	exists, err = checkHeaderExists(r, "id", true, true)
+	if err != nil {
+		return err
+	}
+	p.foundHeaders["id"] = exists
+	if exists {
+		p.Id = r.Header.Get("id")
+	}
+
+	// RequestParser header value "reviewversion", required: true
+	exists, err = checkHeaderExists(r, "reviewversion", true, false)
+	if err != nil {
+		return err
+	}
+	p.foundHeaders["reviewversion"] = exists
+	if exists {
+		p.ReviewVersion, err = parseHeaderInt(r, "reviewversion")
+		if err != nil {
+			return fmt.Errorf("invalid value in header reviewversion supplied")
+		}
+	}
+
+	return p.ProcessParameter(r)
+}
+
+// New returns a new instance of paramURequestReview struct
+func (p *paramURequestReview) New() requestParser {
+	return &paramURequestReview{}
 }
 
 // ParseRequest parses the header file. As paramURequestListSingle has no fields with the

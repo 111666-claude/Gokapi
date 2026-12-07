@@ -54,6 +54,31 @@ func Delete(request models.FileRequest) {
 	database.DeleteApiKey(request.ApiKey)
 }
 
+// CleanupPendingFiles removes all files that are still awaiting review for the given request.
+// This is called when a request expires or is revoked, as undecided uploads must not remain
+// in the owner's downloadable collection.
+func CleanupPendingFiles(request models.FileRequest) {
+	var pendingFiles []models.File
+	for _, file := range GetAllFiles(request) {
+		if file.IsPendingReview() {
+			pendingFiles = append(pendingFiles, file)
+		}
+	}
+	if len(pendingFiles) > 0 {
+		storage.DeleteFiles(pendingFiles, true)
+	}
+}
+
+// CleanExpiredPendingFiles removes all pending-review files that belong to expired file requests.
+// It is invoked during the periodic storage cleanup.
+func CleanExpiredPendingFiles() {
+	for _, request := range GetAll() {
+		if request.IsExpired() {
+			CleanupPendingFiles(request)
+		}
+	}
+}
+
 // GetAllFiles returns a list of all files associated with a file request
 func GetAllFiles(request models.FileRequest) []models.File {
 	var result []models.File

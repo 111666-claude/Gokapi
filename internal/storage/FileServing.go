@@ -317,6 +317,9 @@ func createNewMetaData(hash string, fileHeader chunking.FileHeader, userId int, 
 		UserId:             userId,
 		UploadRequestId:    params.FileRequestId,
 	}
+	if params.PendingReview {
+		file.Review = models.ReviewPending
+	}
 	if params.IsEndToEndEncrypted {
 		file.Encryption = models.EncryptionInfo{IsEndToEndEncrypted: true, IsEncrypted: true}
 		file.Size = helper.ByteCountSI(params.RealSize)
@@ -528,6 +531,10 @@ var videoFileExtensions = []string{".3gp", ".avi", ".flv", ".m4v", ".mkv", ".mov
 // If file is an image, it will generate a new hotlink in the database and add it to the parameter file
 // Otherwise no changes will be made
 func AddHotlink(file *models.File) {
+	if file.IsPendingReview() {
+		// Pending review files must not be reachable through a public hotlink before approval
+		return
+	}
 	if !IsAbleHotlink(*file) {
 		return
 	}
@@ -577,6 +584,16 @@ func isVideoFile(filename, contentType string) bool {
 	}
 	extension := getFileExtension(filename)
 	return helper.IsInArray(videoFileExtensions, extension)
+}
+
+// IsDownloadBlockedByReview returns true if the file is awaiting approval and therefore must not
+// be served through a public download or regular share. Only the owner is allowed to preview it;
+// administrators are handled separately by the web layer (isPreviewAllowed).
+func IsDownloadBlockedByReview(file models.File, user models.User) bool {
+	if !file.IsPendingReview() {
+		return false
+	}
+	return file.UserId != user.Id
 }
 
 // GetFile gets the file by id. Returns (empty File, false) if invalid / expired file
@@ -806,6 +823,11 @@ func FileExists(file models.File, dataDir string) bool {
 	return exists
 }
 
+// AfterCleanUpHook is invoked at the end of every CleanUp cycle. It is used by higher-level
+// packages (such as the file request moderation) to perform cleanup that would otherwise
+// create an import cycle. It is safe to leave nil.
+var AfterCleanUpHook func()
+
 // CleanUp removes expired files from the config and from the filesystem if they are not referenced by other files anymore
 // Will be called periodically or after a file has been manually deleted in the admin view.
 // If the parameter periodic is true, this function is recursive and calls itself every hour.
@@ -840,6 +862,9 @@ func CleanUp(periodic bool) {
 	cleanHotlinks()
 	cleanInvalidApiKeys()
 	cleanInvalidFileRequests()
+	if AfterCleanUpHook != nil {
+		AfterCleanUpHook()
+	}
 	database.RunGarbageCollection()
 
 	if periodic {
@@ -882,6 +907,8 @@ func cleanInvalidApiKeys() {
 // cleanInvalidFileRequests removes file requests and the associated files from the database if their associated owner is not a valid user.
 // Normally this should not be a problem, but if a user was manually deleted from the database,
 // this could cause issues otherwise.
+// Pending-review files of expired requests are cleaned separately via filerequest.CleanExpiredPendingFiles(),
+// which is invoked from this cleanup cycle by the webserver package.
 func cleanInvalidFileRequests() {
 	users := getUserMap()
 	for _, fileRequest := range database.GetAllFileRequests() {
@@ -895,7 +922,6 @@ func cleanInvalidFileRequests() {
 			}
 			database.DeleteFileRequest(fileRequest)
 		}
-
 	}
 }
 

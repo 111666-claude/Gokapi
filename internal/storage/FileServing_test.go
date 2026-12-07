@@ -456,6 +456,34 @@ func TestNewFileFromChunk(t *testing.T) {
 	}
 }
 
+func TestNewFileFromChunk_PendingReview(t *testing.T) {
+	id, header, request, err := createTestChunk()
+	test.IsNil(t, err)
+	request.FileRequestId = "moderatedrequest"
+	request.PendingReview = true
+	file, err := NewFileFromChunk(id, header, 99, request)
+	test.IsNil(t, err)
+	test.IsEqualInt(t, int(file.Review), int(models.ReviewPending))
+	test.IsEqualBool(t, file.IsPendingReview(), true)
+	// A pending file must not receive a public hotlink
+	test.IsEmpty(t, file.HotlinkId)
+	retrieved, ok := database.GetMetaDataById(file.Id)
+	test.IsEqualBool(t, ok, true)
+	test.IsEqualInt(t, int(retrieved.Review), int(models.ReviewPending))
+	_ = os.Remove("test/data/" + file.SHA1)
+
+	// Without the pending flag, uploads to a request remain publicly available
+	id, header, request, err = createTestChunk()
+	test.IsNil(t, err)
+	request.FileRequestId = "openrequest"
+	request.PendingReview = false
+	file, err = NewFileFromChunk(id, header, 99, request)
+	test.IsNil(t, err)
+	test.IsEqualInt(t, int(file.Review), int(models.ReviewNone))
+	test.IsEqualBool(t, file.IsPendingReview(), false)
+	_ = os.Remove("test/data/" + file.SHA1)
+}
+
 func TestDuplicateFile(t *testing.T) {
 
 	tempFile, err := createTestFile()

@@ -1785,6 +1785,17 @@
             "schema": {
               "type": "integer"
             }
+          },
+          {
+            "name": "requireapproval",
+            "in": "header",
+            "description": "If true, uploaded files are kept in a pending state until the owner approves them. Only applies to files uploaded after the change",
+            "required": false,
+            "style": "simple",
+            "explode": false,
+            "schema": {
+              "type": "boolean"
+            }
           }
         ],
         "responses": {
@@ -2156,6 +2167,122 @@
           }
         }
       }
+    },
+    "/uploadrequest/approve": {
+      "post": {
+        "tags": [
+          "uploadrequest"
+        ],
+        "summary": "Approves a file that is awaiting review",
+        "description": "This API call approves a file uploaded through a moderated file request. Once approved, the file becomes available for public downloads and regular sharing. The operation is conditional on the supplied review version, so a repeated or competing call does not change the result. Requires API permission MANAGE_FILE_REQUESTS",
+        "operationId": "uploadrequestapprove",
+        "security": [
+          {
+            "apikey": [
+              "MANAGE_FILE_REQUESTS"
+            ]
+          }
+        ],
+        "parameters": [
+          {
+            "name": "id",
+            "in": "header",
+            "description": "The ID of the file to review",
+            "required": true,
+            "style": "simple",
+            "explode": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "reviewversion",
+            "in": "header",
+            "description": "The expected current review status of the file (1=pending). The call fails with a conflict if the stored status has already changed",
+            "required": true,
+            "style": "simple",
+            "explode": false,
+            "schema": {
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Operation successful"
+          },
+          "400": {
+            "description": "Invalid ID or parameters supplied, or file does not require a review"
+          },
+          "401": {
+            "description": "Invalid API key provided for authentication or API key does not have the required permission"
+          },
+          "404": {
+            "description": "File not found"
+          },
+          "409": {
+            "description": "Review version mismatch: the file has already been reviewed"
+          }
+        }
+      }
+    },
+    "/uploadrequest/reject": {
+      "post": {
+        "tags": [
+          "uploadrequest"
+        ],
+        "summary": "Rejects a file that is awaiting review and deletes it",
+        "description": "This API call rejects a file uploaded through a moderated file request. The file and its storage object are deleted. The operation is conditional on the supplied review version, so a repeated or competing call does not delete the file a second time. Requires API permission MANAGE_FILE_REQUESTS",
+        "operationId": "uploadrequestreject",
+        "security": [
+          {
+            "apikey": [
+              "MANAGE_FILE_REQUESTS"
+            ]
+          }
+        ],
+        "parameters": [
+          {
+            "name": "id",
+            "in": "header",
+            "description": "The ID of the file to review",
+            "required": true,
+            "style": "simple",
+            "explode": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "reviewversion",
+            "in": "header",
+            "description": "The expected current review status of the file (1=pending). The call fails with a conflict if the stored status has already changed",
+            "required": true,
+            "style": "simple",
+            "explode": false,
+            "schema": {
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Operation successful"
+          },
+          "400": {
+            "description": "Invalid ID or parameters supplied, or file does not require a review"
+          },
+          "401": {
+            "description": "Invalid API key provided for authentication or API key does not have the required permission"
+          },
+          "404": {
+            "description": "File not found"
+          },
+          "409": {
+            "description": "Review version mismatch: the file has already been reviewed"
+          }
+        }
+      }
     }
   },
   "components": {
@@ -2464,6 +2591,17 @@
               "see5Ohng9y",
               "EoYiog4Che"
             ]
+          },
+          "requireapproval": {
+            "type": "boolean",
+            "description": "If true, uploads are hidden from public downloads until the owner approves them",
+            "example": true
+          },
+          "pendingfiles": {
+            "type": "integer",
+            "format": "int32",
+            "description": "The number of uploaded files that are awaiting approval",
+            "example": 1
           }
         }
       },
