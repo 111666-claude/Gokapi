@@ -8,6 +8,21 @@ Overview of all changes
 -----------------------
 
 
+Unreleased
+^^^^^^^^^^
+
+Changelog
+"""""""""
+
+* Added owner-scoped file tags. Tags can be filtered by intersection in the web UI and through the ``tags`` header of the ``/files/list`` API
+* Added ``/files/listPage`` API endpoint for stable cursor-based pagination of tag-filtered file listings
+* Added ``/files/tags/add`` and ``/files/tags/remove`` API endpoints for atomic batch tag modifications, guarded by optimistic-concurrency versions: a batch is only committed when every target exists, is owned/editable by the caller and has not changed since it was read
+* File metadata now carries a monotonically increasing ``Version``; database schema upgraded (SQLite 17, Redis 9)
+* Owner-scoped tags are removed when a file is transferred to another user; deletion removes them together with the file metadata
+* Files without tags continue to be listed exactly as before
+
+
+
 v2.2.4 (2026-03-10)
 ^^^^^^^^^^^^^^^^^^^
 

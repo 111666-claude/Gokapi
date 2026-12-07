@@ -31,7 +31,10 @@ type File struct {
 	Encryption              EncryptionInfo `json:"Encryption" redis:"-"`                          // If the file is encrypted, this stores all info for decrypting
 	UnlimitedDownloads      bool           `json:"UnlimitedDownloads" redis:"UnlimitedDownloads"` // True if the uploader did not limit the downloads
 	UnlimitedTime           bool           `json:"UnlimitedTime" redis:"UnlimitedTime"`           // True if the uploader did not limit the time
+	Tags                    TagSet         `json:"Tags" redis:"-"`                                 // Owner-scoped labels used for filtering, sorted and deduplicated
+	Version                 int64          `json:"Version" redis:"Version"`                        // Optimistic-concurrency version, incremented on every metadata change
 	InternalRedisEncryption []byte         `redis:"EncryptionRedis"`                              // This field is an internal field, used to store the EncryptionInfo in a Redis Hashmap
+	InternalRedisTags       []byte         `redis:"TagsBlob"`                                     // This field is an internal field, used to store the Tags in a Redis Hashmap
 }
 
 // FileApiOutput will be displayed for public outputs from the ID, hiding sensitive information
@@ -57,9 +60,11 @@ type FileApiOutput struct {
 	IsEndToEndEncrypted          bool   `json:"IsEndToEndEncrypted"`          // True if the file is end-to-end encrypted
 	IsPasswordProtected          bool   `json:"IsPasswordProtected"`          // True if a password has to be entered before downloading the file
 	IsSavedOnLocalStorage        bool   `json:"IsSavedOnLocalStorage"`        // True if the file does not use cloud storage
-	IsPendingDeletion            bool   `json:"IsPendingDeletion"`            // True if the file is about to be deleted
-	IsFileRequest                bool   `json:"IsFileRequest"`                // True if the file belongs to a file request
-	UploaderId                   int    `json:"UploaderId"`                   // The user ID of the uploader
+	IsPendingDeletion            bool     `json:"IsPendingDeletion"`            // True if the file is about to be deleted
+	IsFileRequest                bool     `json:"IsFileRequest"`                // True if the file belongs to a file request
+	UploaderId                   int      `json:"UploaderId"`                   // The user ID of the uploader
+	Tags                         []string `json:"Tags"`                         // Owner-scoped labels, sorted and deduplicated; empty for files without tags
+	Version                      int64    `json:"Version"`                      // Current optimistic-concurrency version, required for batch tag modifications
 }
 
 // EncryptionInfo holds information about the encryption used on the file
@@ -103,6 +108,8 @@ func (f *File) ToFileApiOutput(serverUrl string, useFilenameInUrl bool) (FileApi
 	result.IsPendingDeletion = f.IsPendingForDeletion()
 	result.FileRequestId = f.UploadRequestId
 	result.ExpireAtString = time.Unix(f.ExpireAt, 0).UTC().Format("2006-01-02 15:04:05")
+	result.Tags = append([]string(nil), f.Tags...)
+	result.Version = f.Version
 
 	return result, nil
 }

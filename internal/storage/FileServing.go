@@ -82,7 +82,7 @@ func NewFile(fileContent io.Reader, fileHeader *multipart.FileHeader, userId int
 				return models.File{}, err
 			}
 		}
-		database.SaveMetaData(file)
+		file = database.SaveMetaData(file)
 		return file, nil
 	}
 
@@ -105,7 +105,7 @@ func NewFile(fileContent io.Reader, fileHeader *multipart.FileHeader, userId int
 			err = os.Rename(tempFile.Name(), dataDir+"/"+file.SHA1)
 			helper.Check(err)
 			hasBeenRenamed = true
-			database.SaveMetaData(file)
+			file = database.SaveMetaData(file)
 			return file, nil
 		}
 		destinationFile, err := os.OpenFile(filename, os.O_RDWR|os.O_CREATE|os.O_TRUNC, 0600)
@@ -118,7 +118,7 @@ func NewFile(fileContent io.Reader, fileHeader *multipart.FileHeader, userId int
 			return models.File{}, err
 		}
 	}
-	database.SaveMetaData(file)
+	file = database.SaveMetaData(file)
 	return file, nil
 }
 
@@ -224,7 +224,7 @@ func NewFileFromChunk(chunkId string, fileHeader chunking.FileHeader, userId int
 			return models.File{}, err
 		}
 	}
-	database.SaveMetaData(metaData)
+	metaData = database.SaveMetaData(metaData)
 	processingstatus.Set(chunkId, processingstatus.StatusFinished, metaData, userId, nil)
 	return metaData, nil
 }
@@ -395,7 +395,7 @@ func ReplaceFile(fileId, newFileContentId string, delete bool) (models.File, err
 	file.AwsBucket = newFileContent.AwsBucket
 	file.SizeBytes = newFileContent.SizeBytes
 	file.Encryption = newFileContent.Encryption
-	database.SaveMetaData(file)
+	file = database.SaveMetaData(file)
 	if delete {
 		DeleteFile(newFileContent.Id, true)
 	}
@@ -443,7 +443,7 @@ func DuplicateFile(file models.File, parametersToChange int, newFileName string,
 	newFile.UserId = fileParameters.UserId
 	AddHotlink(&newFile)
 
-	database.SaveMetaData(newFile)
+	newFile = database.SaveMetaData(newFile)
 	return newFile, nil
 }
 
@@ -993,7 +993,7 @@ func DeleteFile(fileId string, deleteSource bool) bool {
 	}
 	file.ExpireAt = 0
 	file.UnlimitedTime = false
-	database.SaveMetaData(file)
+	file = database.SaveMetaData(file)
 	downloadstatus.SetAllComplete(file.Id)
 	if deleteSource {
 		go CleanUp(false)
@@ -1025,7 +1025,7 @@ func DeleteFileSchedule(fileId string, delayMs int, deleteSource bool) bool {
 	}
 	deletionTime := time.Now().Add(time.Duration(delayMs) * time.Millisecond).Unix()
 	file.PendingDeletion = deletionTime
-	database.SaveMetaData(file)
+	file = database.SaveMetaData(file)
 	// Explicit parameter to avoid accidental changes
 	go func(id string, timestamp int64) {
 		time.Sleep(time.Duration(delayMs) * time.Millisecond)
@@ -1053,6 +1053,6 @@ func CancelPendingFileDeletion(fileId string) (models.File, bool) {
 		return models.File{}, false
 	}
 	file.PendingDeletion = 0
-	database.SaveMetaData(file)
+	file = database.SaveMetaData(file)
 	return file, true
 }

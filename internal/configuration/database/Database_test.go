@@ -214,13 +214,15 @@ func TestMetaData(t *testing.T) {
 	}
 	runAllTypesNoOutput(t, func() { SaveMetaData(file) })
 	runAllTypesCompareOutput(t, func() any { return GetDownloadsRemaining(file.Id) }, 2)
-	runAllTypesCompareTwoOutputs(t, func() (any, any) { return GetMetaDataById("testid") }, file, true)
-	runAllTypesCompareOutput(t, func() any { return GetAllMetadata() }, map[string]models.File{"testid": file})
+	savedFile := file
+	savedFile.Version = 1 // the first save of a file assigns version 1
+	runAllTypesCompareTwoOutputs(t, func() (any, any) { return GetMetaDataById("testid") }, savedFile, true)
+	runAllTypesCompareOutput(t, func() any { return GetAllMetadata() }, map[string]models.File{"testid": savedFile})
 	runAllTypesNoOutput(t, func() { DeleteMetaData("testid") })
 	runAllTypesCompareOutput(t, func() any { return GetAllMetadata() }, map[string]models.File{})
 	runAllTypesCompareTwoOutputs(t, func() (any, any) { return GetMetaDataById("testid") }, models.File{}, false)
 
-	increasedDownload := file
+	increasedDownload := savedFile
 	increasedDownload.DownloadCount = increasedDownload.DownloadCount + 1
 
 	runAllTypesCompareTwoOutputs(t, func() (any, any) {

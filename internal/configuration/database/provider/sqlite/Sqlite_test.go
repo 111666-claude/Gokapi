@@ -3,6 +3,10 @@
 package sqlite
 
 import (
+	"bytes"
+	"encoding/gob"
+	"database/sql"
+	"errors"
 	"math"
 	"os"
 	"slices"
@@ -201,6 +205,7 @@ func TestDatabaseProvider_IncreaseDownloadCount(t *testing.T) {
 	test.IsEqualInt(t, retrievedFile.DownloadCount, 3)
 	test.IsEqualInt(t, retrievedFile.DownloadsRemaining, 11)
 	newFile.DownloadCount = 3
+	newFile.Version = 1 // first save assigns version 1; download count updates do not change the version
 	test.IsEqual(t, retrievedFile, newFile)
 
 	dbInstance.IncreaseDownloadCount(newFile.Id, true)
@@ -695,4 +700,110 @@ func TestRawSql(t *testing.T) {
 	dbInstance.sqliteDb = nil
 	defer test.ExpectPanic(t)
 	_ = dbInstance.rawSqlite("Select * from Sessions")
+}
+
+func TestUpdateMetaDataTagsAtomically(t *testing.T) {
+	instance, err := New(config)
+	test.IsNil(t, err)
+	dbInstance = instance
+
+	fileA := models.File{Id: "tagFileA", Name: "a.txt", Tags: models.TagSet{"contract"}}
+	fileB := models.File{Id: "tagFileB", Name: "b.txt"}
+	fileA = dbInstance.SaveMetaData(fileA)
+	fileB = dbInstance.SaveMetaData(fileB)
+	test.IsEqualInt64(t, fileA.Version, 1)
+	test.IsEqualInt64(t, fileB.Version, 1)
+
+	// Successful batch: both files get tags, both versions advance together
+	err = dbInstance.UpdateMetaDataTagsAtomically([]models.TagChange{
+		{FileId: fileA.Id, NewTags: models.TagSet{"contract", "renewal"}, ExpectedVersion: 1},
+		{FileId: fileB.Id, NewTags: models.TagSet{"renewal"}, ExpectedVersion: 1},
+	})
+	test.IsNil(t, err)
+	storedA, ok := dbInstance.GetMetaDataById(fileA.Id)
+	test.IsEqualBool(t, ok, true)
+	test.IsEqual(t, storedA.Tags, models.TagSet{"contract", "renewal"})
+	test.IsEqualInt64(t, storedA.Version, 2)
+	storedB, ok := dbInstance.GetMetaDataById(fileB.Id)
+	test.IsEqualBool(t, ok, true)
+	test.IsEqual(t, storedB.Tags, models.TagSet{"renewal"})
+	test.IsEqualInt64(t, storedB.Version, 2)
+
+	// Stale version on one target: the entire batch must be rejected without any write
+	err = dbInstance.UpdateMetaDataTagsAtomically([]models.TagChange{
+		{FileId: fileA.Id, NewTags: models.TagSet{"stale"}, ExpectedVersion: 2},
+		{FileId: fileB.Id, NewTags: models.TagSet{"stale"}, ExpectedVersion: 1}, // stale
+	})
+	if err == nil {
+		t.Fatal("expected version mismatch error")
+	}
+	var mismatch *models.ErrVersionMismatch
+	if !errors.As(err, &mismatch) {
+		t.Fatalf("expected ErrVersionMismatch, got %v", err)
+	}
+	test.IsEqualString(t, mismatch.FileId, fileB.Id)
+	storedA, _ = dbInstance.GetMetaDataById(fileA.Id)
+	storedB, _ = dbInstance.GetMetaDataById(fileB.Id)
+	test.IsEqual(t, storedA.Tags, models.TagSet{"contract", "renewal"})
+	test.IsEqual(t, storedB.Tags, models.TagSet{"renewal"})
+	test.IsEqualInt64(t, storedA.Version, 2)
+	test.IsEqualInt64(t, storedB.Version, 2)
+
+	// Unknown target id: again nothing may be written
+	err = dbInstance.UpdateMetaDataTagsAtomically([]models.TagChange{
+		{FileId: "doesNotExist", NewTags: models.TagSet{"x"}, ExpectedVersion: 1},
+		{FileId: fileA.Id, NewTags: models.TagSet{"x"}, ExpectedVersion: 2},
+	})
+	var notFound *models.ErrFileNotFound
+	if !errors.As(err, &notFound) {
+		t.Fatalf("expected ErrFileNotFound, got %v", err)
+	}
+	storedA, _ = dbInstance.GetMetaDataById(fileA.Id)
+	test.IsEqual(t, storedA.Tags, models.TagSet{"contract", "renewal"})
+
+	dbInstance.DeleteMetaData(fileA.Id)
+	dbInstance.DeleteMetaData(fileB.Id)
+}
+
+// TestUpgradeFromV16 creates a database with the pre-tag v16 schema and verifies that the
+// upgrade adds the Tags and Version columns and assigns version 1 to existing files.
+func TestUpgradeFromV16(t *testing.T) {
+	oldPath := "./test/newfolder/gokapi_v16.sqlite"
+	_ = os.Remove(oldPath)
+	db, err := sql.Open("sqlite", oldPath+"?_pragma=busy_timeout=30000")
+	test.IsNil(t, err)
+	_, err = db.Exec(`CREATE TABLE "FileMetaData" (
+		"Id" TEXT NOT NULL UNIQUE, "Name" TEXT NOT NULL, "Size" TEXT NOT NULL, "SHA1" TEXT NOT NULL,
+		"ExpireAt" INTEGER NOT NULL, "SizeBytes" INTEGER NOT NULL, "DownloadsRemaining" INTEGER NOT NULL,
+		"DownloadCount" INTEGER NOT NULL, "PasswordHash" TEXT NOT NULL, "HotlinkId" TEXT NOT NULL,
+		"ContentType" TEXT NOT NULL, "AwsBucket" TEXT NOT NULL, "Encryption" BLOB NOT NULL,
+		"UnlimitedDownloads" INTEGER NOT NULL, "UnlimitedTime" INTEGER NOT NULL, "UserId" INTEGER NOT NULL,
+		"UploadDate" INTEGER NOT NULL, "PendingDeletion" INTEGER NOT NULL, "UploadRequestId" TEXT NOT NULL,
+		PRIMARY KEY("Id"));`)
+	test.IsNil(t, err)
+	var encryptionBlob bytes.Buffer
+	test.IsNil(t, gob.NewEncoder(&encryptionBlob).Encode(models.EncryptionInfo{}))
+	_, err = db.Exec(`INSERT INTO FileMetaData (Id, Name, Size, SHA1, ExpireAt, SizeBytes, DownloadsRemaining,
+		DownloadCount, PasswordHash, HotlinkId, ContentType, AwsBucket, Encryption, UnlimitedDownloads,
+		UnlimitedTime, UserId, UploadDate, PendingDeletion, UploadRequestId)
+		VALUES ('legacyfile','legacy.txt','0 B','sha',0,0,1,0,'','','','', ?,1,1,1,0,0,0);`, encryptionBlob.Bytes())
+	test.IsNil(t, err)
+	_, err = db.Exec(`PRAGMA user_version = 16;`)
+	test.IsNil(t, err)
+	test.IsNil(t, db.Close())
+
+	instance, err := New(models.DbConnection{HostUrl: oldPath, Type: 0})
+	test.IsNil(t, err)
+	test.IsEqualInt(t, instance.GetDbVersion(), 16)
+	instance.Upgrade(16)
+	instance.SetDbVersion(instance.GetSchemaVersion())
+	test.IsEqualInt(t, instance.GetSchemaVersion(), 17)
+
+	file, ok := instance.GetMetaDataById("legacyfile")
+	test.IsEqualBool(t, ok, true)
+	test.IsEqualString(t, file.Name, "legacy.txt")
+	test.IsEqualInt(t, len(file.Tags), 0)
+	test.IsEqualInt64(t, file.Version, 1)
+	instance.Close()
+	_ = os.Remove(oldPath)
 }

@@ -21,6 +21,7 @@ import (
 	"github.com/forceu/gokapi/internal/storage/chunking"
 	"github.com/forceu/gokapi/internal/storage/chunking/chunkreservation"
 	"github.com/forceu/gokapi/internal/storage/filerequest"
+	tagsService "github.com/forceu/gokapi/internal/storage/tags"
 	"github.com/forceu/gokapi/internal/storage/presign"
 	"github.com/forceu/gokapi/internal/webserver/api/mutex/apimutex"
 	"github.com/forceu/gokapi/internal/webserver/api/mutex/e2emutex"
@@ -132,6 +133,79 @@ func apiEditFile(w http.ResponseWriter, r requestParser, user models.User, _ mod
 	database.SaveMetaData(file)
 	logging.LogEdit(file, user)
 	outputFileApiInfo(w, file)
+}
+
+// apiModifyTags adds or removes owner-scoped tags on a batch of files. The complete batch is
+// only committed when every target exists, is editable by the caller and still has the version
+// supplied by the client; otherwise no file is modified.
+func apiModifyTags(w http.ResponseWriter, r requestParser, user models.User, _ models.ApiKey) {
+	request, ok := r.(*paramFilesModifyTags)
+	if !ok {
+		panic("invalid parameter passed")
+	}
+
+	tags, err := tagsService.SanitizeInputTags(request.TagsList())
+	if err != nil {
+		sendError(w, http.StatusBadRequest, errorcodes.InvalidUserInput, err.Error())
+		return
+	}
+	versions, err := request.VersionsList()
+	if err != nil {
+		sendError(w, http.StatusBadRequest, errorcodes.CannotParse, err.Error())
+		return
+	}
+	if len(versions) != len(request.IdsList()) {
+		sendError(w, http.StatusBadRequest, errorcodes.CannotParse, "number of versions does not match number of file ids")
+		return
+	}
+
+	unlock := apimutex.LockMultiple(apimutex.TypeMetaData, request.IdsList())
+	defer unlock()
+
+	var updated []models.File
+	if request.AddTags {
+		updated, err = tagsService.AddTags(request.IdsList(), versions, tags, user)
+	} else {
+		updated, err = tagsService.RemoveTags(request.IdsList(), versions, tags, user)
+	}
+	if err != nil {
+		sendTagError(w, err)
+		return
+	}
+	outputs := make([]models.FileApiOutput, 0, len(updated))
+	config := configuration.Get()
+	for _, file := range updated {
+		output, err := file.ToFileApiOutput(config.ServerUrl, config.IncludeFilename)
+		if err != nil {
+			sendError(w, http.StatusInternalServerError, errorcodes.InternalServer, err.Error())
+			return
+		}
+		outputs = append(outputs, output)
+	}
+	result, err := json.Marshal(struct {
+		Result string                   `json:"Result"`
+		Files  []models.FileApiOutput   `json:"Files"`
+	}{Result: "OK", Files: outputs})
+	helper.Check(err)
+	_, _ = w.Write(result)
+}
+
+func sendTagError(w http.ResponseWriter, err error) {
+	switch {
+	case errors.Is(err, tagsService.ErrFileNotFound):
+		sendError(w, http.StatusNotFound, errorcodes.NotFound, "Invalid file ID provided.")
+	case errors.Is(err, tagsService.ErrNoPermission):
+		sendError(w, http.StatusUnauthorized, errorcodes.NoPermission, "No permission to edit file.")
+	case errors.Is(err, tagsService.ErrVersionMismatch):
+		sendError(w, http.StatusConflict, errorcodes.ResourceCanNotBeEdited, err.Error())
+	case errors.Is(err, tagsService.ErrEmptyBatch), errors.Is(err, tagsService.ErrEmptyTags),
+		errors.Is(err, tagsService.ErrInvalidTag), errors.Is(err, tagsService.ErrDuplicateFileInId):
+		sendError(w, http.StatusBadRequest, errorcodes.InvalidUserInput, err.Error())
+	case errors.Is(err, tagsService.ErrBatchTooLarge), errors.Is(err, tagsService.ErrTooManyTags):
+		sendError(w, http.StatusBadRequest, errorcodes.InvalidUserInput, err.Error())
+	default:
+		sendError(w, http.StatusInternalServerError, errorcodes.InternalServer, err.Error())
+	}
 }
 
 // generateNewKey generates and saves a new API key
@@ -581,13 +655,44 @@ func apiList(w http.ResponseWriter, r requestParser, user models.User, _ models.
 	if !ok {
 		panic("invalid parameter passed")
 	}
-	validFiles := getFilesForUser(user, request.ShowFileRequests, false)
+	tagFilter, err := tagsService.ParseTagHeader(request.Tags)
+	if err != nil {
+		sendError(w, http.StatusBadRequest, errorcodes.InvalidUserInput, err.Error())
+		return
+	}
+	validFiles := getFilesForUser(user, request.ShowFileRequests, false, tagFilter)
 	result, err := json.Marshal(validFiles)
 	helper.Check(err)
 	_, _ = w.Write(result)
 }
 
-func getFilesForUser(user models.User, includeUploadRequests, onlyEndToEndEncryptedFiles bool) []models.FileApiOutput {
+// apiListPage returns one cursor-based page of files filtered by tag intersection.
+// Untagged files are included when no tag filter is supplied.
+func apiListPage(w http.ResponseWriter, r requestParser, user models.User, _ models.ApiKey) {
+	request, ok := r.(*paramFilesListPage)
+	if !ok {
+		panic("invalid parameter passed")
+	}
+	tagFilter, err := tagsService.ParseTagHeader(request.Tags)
+	if err != nil {
+		sendError(w, http.StatusBadRequest, errorcodes.InvalidUserInput, err.Error())
+		return
+	}
+	page, err := tagsService.List(user, tagFilter, request.Cursor, request.Limit, request.ShowFileRequests, false)
+	if err != nil {
+		if errors.Is(err, tagsService.ErrInvalidCursor) {
+			sendError(w, http.StatusBadRequest, errorcodes.CannotParse, err.Error())
+			return
+		}
+		sendError(w, http.StatusInternalServerError, errorcodes.InternalServer, err.Error())
+		return
+	}
+	result, err := json.Marshal(page)
+	helper.Check(err)
+	_, _ = w.Write(result)
+}
+
+func getFilesForUser(user models.User, includeUploadRequests, onlyEndToEndEncryptedFiles bool, tagFilter models.TagSet) []models.FileApiOutput {
 	var validFiles []models.FileApiOutput
 	timeNow := time.Now().Unix()
 	config := configuration.Get()
@@ -599,7 +704,7 @@ func getFilesForUser(user models.User, includeUploadRequests, onlyEndToEndEncryp
 			continue
 		}
 		if element.UserId == user.Id || user.HasPermission(models.UserPermListOtherUploads) {
-			if !storage.IsExpiredFile(element, timeNow) {
+			if !storage.IsExpiredFile(element, timeNow) && element.Tags.ContainsAll(tagFilter) {
 				file, err := element.ToFileApiOutput(config.ServerUrl, config.IncludeFilename)
 				helper.Check(err)
 				validFiles = append(validFiles, file)
@@ -809,6 +914,9 @@ func apiChangeFileOwner(w http.ResponseWriter, r requestParser, user models.User
 		sendError(w, http.StatusBadRequest, errorcodes.NotFound, "User does not exist")
 		return
 	}
+	// Tags are owner-scoped labels: a transfer removes the previous owner's tags so the new
+	// owner starts with an untagged file instead of inheriting another user's labels.
+	file.Tags = models.TagSet{}
 	file.UserId = request.NewOwner
 	database.SaveMetaData(file)
 	outputFileApiInfo(w, file)
@@ -1074,7 +1182,10 @@ func apiDeleteUser(w http.ResponseWriter, r requestParser, user models.User, _ m
 			if request.DeleteFiles {
 				database.DeleteMetaData(file.Id)
 			} else {
+				// Tags are owner-scoped: the inheriting admin receives the files without
+				// the deleted user's labels, matching an explicit owner transfer
 				file.UserId = user.Id
+				file.Tags = models.TagSet{}
 				database.SaveMetaData(file)
 			}
 		}
@@ -1152,7 +1263,7 @@ func apiE2eGet(w http.ResponseWriter, _ requestParser, user models.User, _ model
 	}
 	info := database.GetEnd2EndInfo(user.Id)
 	// If e2e is supported for upload requests at some point, this needs to be changed
-	files := getFilesForUser(user, false, true)
+	files := getFilesForUser(user, false, true, models.TagSet{})
 	ids := make([]string, len(files))
 	for i, file := range files {
 		ids[i] = file.Id

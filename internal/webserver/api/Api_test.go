@@ -40,6 +40,7 @@ const (
 	idSuperAdmin             = 100
 	idAdmin                  = 101
 	idUser                   = 102
+	idUser2                  = 501
 	idApiKeyAdmin            = "ApiKeyAdmin"
 	idApiKeySuperAdmin       = "ApiKeySuperAdmin"
 	idPublicApiKeySuperAdmin = "OGeidahfiep1Akeevahkoh1quechieP6ael"
@@ -1132,7 +1133,6 @@ func testDeleteFileCall(t *testing.T, apiKey models.ApiKey, fileId, delay string
 }
 
 func TestRestoreFile(t *testing.T) {
-	config := configuration.Get()
 	fileUser := models.File{
 		Id:                 "pendingdeletion1",
 		Name:               "pendingdeletion1",
@@ -1159,7 +1159,9 @@ func TestRestoreFile(t *testing.T) {
 	apiKey := testAuthorisation(t, "/files/restore", models.ApiPermDelete)
 	testRestoreFileCall(t, apiKey, "", 400, `{"Result":"error","ErrorMessage":"header id is required","ErrorCode":4}`)
 	testRestoreFileCall(t, apiKey, "invalid", 404, `{"Result":"error","ErrorMessage":"Invalid file ID provided or file has already been deleted.","ErrorCode":5}`)
-	testRestoreFileCall(t, apiKey, fileUser.Id, 200, fileUser.ToJsonResult(config.ServerUrl, config.IncludeFilename))
+	// Restore returns the stored model whose version is managed by the database, so compare
+	// structurally instead of expecting an exact JSON string with a fixed version number
+	testRestoreFileStructural(t, apiKey, fileUser.Id, 200)
 	testRestoreFileCall(t, apiKey, fileAdmin.Id, 401, `{"Result":"error","ErrorMessage":"No permission to restore this file","ErrorCode":6}`)
 
 	storage.DeleteFileSchedule(fileUser.Id, 500, true)
@@ -1172,7 +1174,7 @@ func TestRestoreFile(t *testing.T) {
 	test.IsEqualBool(t, ok, true)
 	test.IsEqualBool(t, file.PendingDeletion != 0, true)
 
-	testRestoreFileCall(t, apiKey, fileUser.Id, 200, fileUser.ToJsonResult(config.ServerUrl, config.IncludeFilename))
+	testRestoreFileStructural(t, apiKey, fileUser.Id, 200)
 	testRestoreFileCall(t, apiKey, fileAdmin.Id, 401, `{"Result":"error","ErrorMessage":"No permission to restore this file","ErrorCode":6}`)
 
 	file, ok = database.GetMetaDataById(fileUser.Id)
@@ -1215,6 +1217,21 @@ func TestRestoreFile(t *testing.T) {
 	}
 	test.IsEqualInt64(t, file.PendingDeletion, 0)
 	storage.DeleteFile(fileUser.Id, true)
+}
+
+// testRestoreFileStructural checks the status code and that the response describes the
+// requested file. The version field is excluded because the database assigns it.
+func testRestoreFileStructural(t *testing.T, apiKey models.ApiKey, fileId string, resultCode int) {
+	t.Helper()
+	const apiUrl = "/files/restore"
+	w, r := getRecorder(apiUrl, apiKey.Id, []test.Header{{Name: "id", Value: fileId}})
+	Process(w, r)
+	test.IsEqualInt(t, w.Code, resultCode)
+	var result models.Result
+	err := json.Unmarshal(w.Body.Bytes(), &result)
+	test.IsNil(t, err)
+	test.IsEqualString(t, result.Result, "OK")
+	test.IsEqualString(t, result.FileInfo.Id, fileId)
 }
 
 func testRestoreFileCall(t *testing.T, apiKey models.ApiKey, fileId string, resultCode int, expectedResponse string) {
@@ -1869,4 +1886,337 @@ func TestChunkCompleteSanitisationUnit(t *testing.T) {
 	test.IsEqualBool(t, strings.HasPrefix(p.FileHeader.Filename, ".."), false)
 	test.IsEqualBool(t, strings.Contains(p.FileHeader.Filename, "\r"), false)
 	test.IsEqualBool(t, strings.Contains(p.FileHeader.Filename, "\n"), false)
+}
+
+
+// ensureSecondTagUser creates a second regular user without special permissions for the tag tests
+func ensureSecondTagUser() {
+	if _, ok := database.GetUser(idUser2); ok {
+		return
+	}
+	database.SaveUser(models.User{
+		Id:            idUser2,
+		Name:          "testusertag2",
+		Permissions:   models.UserPermissionNone,
+		UserLevel:     models.UserLevelUser,
+		ResetPassword: false,
+	}, false)
+}
+
+// createTagTestFile stores a file with a fresh random id and returns it together with its version
+func createTagTestFile(t *testing.T, id string, ownerId int, tags models.TagSet) (models.File, int64) {
+	t.Helper()
+	file := models.File{
+		Id:                 id,
+		Name:               id + "Name",
+		SHA1:               "e017693e4a04a59d0b0f400fe98177fe7ee13cf7",
+		UnlimitedDownloads: true,
+		UnlimitedTime:      true,
+		UserId:             ownerId,
+		Tags:               tags,
+	}
+	saved := database.SaveMetaData(file)
+	return saved, saved.Version
+}
+
+func tagApiKey(t *testing.T, userId int) models.ApiKey {
+	t.Helper()
+	apiKey := generateNewKey(false, userId, "tagtest", "")
+	apiKey.Permissions = models.ApiPermNone
+	apiKey.GrantPermission(models.ApiPermView)
+	apiKey.GrantPermission(models.ApiPermEdit)
+	database.SaveApiKey(apiKey)
+	return apiKey
+}
+
+func tagResponseIds(t *testing.T, w *httptest.ResponseRecorder) []string {
+	t.Helper()
+	var outputs []models.FileApiOutput
+	err := json.Unmarshal(w.Body.Bytes(), &outputs)
+	test.IsNil(t, err)
+	ids := make([]string, 0, len(outputs))
+	for _, output := range outputs {
+		ids = append(ids, output.Id)
+	}
+	return ids
+}
+
+func containsId(ids []string, target string) bool {
+	for _, id := range ids {
+		if id == target {
+			return true
+		}
+	}
+	return false
+}
+
+// TestTagBatchAtomicity verifies the requested scenario: two users, three files and one
+// unauthorized id prove that a failed batch writes nothing ("zero partial writes").
+func TestTagBatchAtomicity(t *testing.T) {
+	const (
+		idTag1 = "tagTestFile1"
+		idTag2 = "tagTestFile2"
+		idTag3 = "tagTestFile3"
+	)
+	ensureSecondTagUser()
+	apiKey := tagApiKey(t, idUser)
+
+	// Three files: two owned by the caller, one owned by a different regular user. Neither has
+	// the edit-other-uploads permission, so the third id is unauthorized.
+	_, version1 := createTagTestFile(t, idTag1, idUser, models.TagSet{})
+	_, version2 := createTagTestFile(t, idTag2, idUser, models.TagSet{"contract"})
+	_, version3 := createTagTestFile(t, idTag3, idUser2, models.TagSet{})
+	defer func() {
+		database.DeleteMetaData(idTag1)
+		database.DeleteMetaData(idTag2)
+		database.DeleteMetaData(idTag3)
+	}()
+
+	sendBatch := func(endpoint string, ids, tags string, versions []int64) *httptest.ResponseRecorder {
+		versionStrings := make([]string, len(versions))
+		for i, v := range versions {
+			versionStrings[i] = strconv.FormatInt(v, 10)
+		}
+		headers := []test.Header{
+			{Name: "ids", Value: ids},
+			{Name: "tags", Value: tags},
+			{Name: "versions", Value: strings.Join(versionStrings, ",")},
+		}
+		w, r := getRecorder(endpoint, apiKey.Id, headers)
+		Process(w, r)
+		return w
+	}
+
+	// A batch containing the unauthorized id must be rejected entirely
+	w := sendBatch("/files/tags/add", idTag1+","+idTag3, "contract", []int64{version1, version3})
+	test.IsEqualInt(t, w.Code, 401)
+	test.ResponseBodyIs(t, w, `{"Result":"error","ErrorMessage":"No permission to edit file.","ErrorCode":6}`)
+
+	// Zero partial writes: neither target was modified
+	stored1, ok := database.GetMetaDataById(idTag1)
+	test.IsEqualBool(t, ok, true)
+	test.IsEqualInt(t, len(stored1.Tags), 0)
+	test.IsEqualInt64(t, stored1.Version, version1)
+	stored3, ok := database.GetMetaDataById(idTag3)
+	test.IsEqualBool(t, ok, true)
+	test.IsEqualInt(t, len(stored3.Tags), 0)
+	test.IsEqualInt64(t, stored3.Version, version3)
+
+	// A batch containing a non-existent id is rejected without touching the valid target
+	w = sendBatch("/files/tags/add", "nonExistentTagFile,"+idTag1, "contract", []int64{1, version1})
+	test.IsEqualInt(t, w.Code, 404)
+	stored1, _ = database.GetMetaDataById(idTag1)
+	test.IsEqualInt(t, len(stored1.Tags), 0)
+	test.IsEqualInt64(t, stored1.Version, version1)
+
+	// A stale version on one target aborts the whole batch
+	w = sendBatch("/files/tags/add", idTag1+","+idTag2, "renewal", []int64{999, version2})
+	test.IsEqualInt(t, w.Code, 409)
+	stored1, _ = database.GetMetaDataById(idTag1)
+	stored2, _ := database.GetMetaDataById(idTag2)
+	test.IsEqualInt(t, len(stored1.Tags), 0)
+	test.IsEqual(t, stored2.Tags, models.TagSet{"contract"})
+	test.IsEqualInt64(t, stored1.Version, version1)
+	test.IsEqualInt64(t, stored2.Version, version2)
+
+	// Duplicate ids in the same batch are rejected before any write
+	w = sendBatch("/files/tags/add", idTag1+","+idTag1, "x", []int64{version1, version1})
+	test.IsEqualInt(t, w.Code, 400)
+	stored1, _ = database.GetMetaDataById(idTag1)
+	test.IsEqualInt64(t, stored1.Version, version1)
+
+	// A valid batch with current versions commits to every target
+	w = sendBatch("/files/tags/add", idTag1+","+idTag2, "renewal,contract", []int64{version1, version2})
+	test.IsEqualInt(t, w.Code, 200)
+	var tagOutput struct {
+		Result string                 `json:"Result"`
+		Files  []models.FileApiOutput `json:"Files"`
+	}
+	err := json.Unmarshal(w.Body.Bytes(), &tagOutput)
+	test.IsNil(t, err)
+	test.IsEqualString(t, tagOutput.Result, "OK")
+	test.IsEqualInt(t, len(tagOutput.Files), 2)
+	stored1, _ = database.GetMetaDataById(idTag1)
+	stored2, _ = database.GetMetaDataById(idTag2)
+	test.IsEqual(t, stored1.Tags, models.TagSet{"contract", "renewal"})
+	test.IsEqual(t, stored2.Tags, models.TagSet{"contract", "renewal"})
+	test.IsEqualInt64(t, stored1.Version, version1+1)
+	test.IsEqualInt64(t, stored2.Version, version2+1)
+
+	// Batch removal commits atomically as well, using the freshly read versions
+	w = sendBatch("/files/tags/remove", idTag1+","+idTag2, "renewal", []int64{stored1.Version, stored2.Version})
+	test.IsEqualInt(t, w.Code, 200)
+	stored1, _ = database.GetMetaDataById(idTag1)
+	stored2, _ = database.GetMetaDataById(idTag2)
+	test.IsEqual(t, stored1.Tags, models.TagSet{"contract"})
+	test.IsEqual(t, stored2.Tags, models.TagSet{"contract"})
+	test.IsEqualInt64(t, stored1.Version, version1+2)
+	test.IsEqualInt64(t, stored2.Version, version2+2)
+}
+
+// TestTagListFilterAndCursor verifies tag-intersection filtering, stable cursor pagination
+// and that legacy untagged files still appear in unfiltered listings.
+func TestTagListFilterAndCursor(t *testing.T) {
+	const (
+		idPage1 = "tagPageFile1"
+		idPage2 = "tagPageFile2"
+		idPage3 = "tagPageFile3"
+	)
+	apiKey := tagApiKey(t, idUser)
+	// Different names so (Name, Id) cursor order is deterministic
+	f1, _ := createTagTestFile(t, idPage1, idUser, models.TagSet{"contract"})
+	f1.Name = "aaa-contract.txt"
+	f1 = database.SaveMetaData(f1)
+	f2, _ := createTagTestFile(t, idPage2, idUser, models.TagSet{"contract", "renewal"})
+	f2.Name = "bbb-both.txt"
+	f2 = database.SaveMetaData(f2)
+	f3, _ := createTagTestFile(t, idPage3, idUser, models.TagSet{}) // legacy file without tags
+	f3.Name = "ccc-untagged.txt"
+	f3 = database.SaveMetaData(f3)
+	defer func() {
+		database.DeleteMetaData(idPage1)
+		database.DeleteMetaData(idPage2)
+		database.DeleteMetaData(idPage3)
+	}()
+
+	type listPage struct {
+		Files      []models.FileApiOutput `json:"Files"`
+		NextCursor string                 `json:"NextCursor"`
+		HasMore    bool                   `json:"HasMore"`
+	}
+
+	// Untagged legacy file still appears without a filter
+	w, r := getRecorder("/files/list", apiKey.Id, []test.Header{})
+	Process(w, r)
+	test.IsEqualInt(t, w.Code, 200)
+	ids := tagResponseIds(t, w)
+	test.IsEqualBool(t, containsId(ids, idPage3), true)
+
+	// Tag intersection: "contract" matches two files, the untagged file is excluded
+	w, r = getRecorder("/files/list", apiKey.Id, []test.Header{{Name: "tags", Value: "contract"}})
+	Process(w, r)
+	test.IsEqualInt(t, w.Code, 200)
+	ids = tagResponseIds(t, w)
+	test.IsEqualBool(t, containsId(ids, idPage1), true)
+	test.IsEqualBool(t, containsId(ids, idPage2), true)
+	test.IsEqualBool(t, containsId(ids, idPage3), false)
+
+	// Intersection of both tags only matches file2
+	w, r = getRecorder("/files/list", apiKey.Id, []test.Header{{Name: "tags", Value: "contract,renewal"}})
+	Process(w, r)
+	ids = tagResponseIds(t, w)
+	test.IsEqualInt(t, len(ids), 1)
+	test.IsEqualString(t, ids[0], idPage2)
+
+	// Cursor pagination: limit 1, then follow the cursor to get the second page
+	w, r = getRecorder("/files/listPage", apiKey.Id, []test.Header{
+		{Name: "tags", Value: "contract"},
+		{Name: "limit", Value: "1"},
+	})
+	Process(w, r)
+	test.IsEqualInt(t, w.Code, 200)
+	var page listPage
+	err := json.Unmarshal(w.Body.Bytes(), &page)
+	test.IsNil(t, err)
+	test.IsEqualInt(t, len(page.Files), 1)
+	test.IsEqualBool(t, page.HasMore, true)
+	test.IsNotEmpty(t, page.NextCursor)
+	test.IsEqualString(t, page.Files[0].Id, idPage1)
+	firstCursor := page.NextCursor
+
+	w, r = getRecorder("/files/listPage", apiKey.Id, []test.Header{
+		{Name: "tags", Value: "contract"},
+		{Name: "limit", Value: "1"},
+		{Name: "cursor", Value: firstCursor},
+	})
+	Process(w, r)
+	err = json.Unmarshal(w.Body.Bytes(), &page)
+	test.IsNil(t, err)
+	test.IsEqualInt(t, len(page.Files), 1)
+	test.IsEqualString(t, page.Files[0].Id, idPage2)
+	test.IsEqualBool(t, page.HasMore, false)
+	test.IsEmpty(t, page.NextCursor)
+
+	// An invalid cursor is rejected
+	w, r = getRecorder("/files/listPage", apiKey.Id, []test.Header{
+		{Name: "cursor", Value: "!!!not-base64!!!"},
+	})
+	Process(w, r)
+	test.IsEqualInt(t, w.Code, 400)
+}
+
+// TestTagOwnerTransferAndDelete verifies that changing a file's owner or deleting it clears
+// the associated tags, and that tags are owner-scoped across users.
+func TestTagOwnerTransferAndDelete(t *testing.T) {
+	const idTransfer = "tagTransferFile"
+	ensureSecondTagUser()
+	apiKey := tagApiKey(t, idUser)
+	_, version := createTagTestFile(t, idTransfer, idUser, models.TagSet{"contract", "renewal"})
+	defer database.DeleteMetaData(idTransfer)
+
+	// A different regular user's tag edit on a file they do not own is rejected
+	otherKey := tagApiKey(t, idUser2)
+	headers := []test.Header{
+		{Name: "ids", Value: idTransfer},
+		{Name: "tags", Value: "invoice"},
+		{Name: "versions", Value: strconv.FormatInt(version, 10)},
+	}
+	w, r := getRecorder("/files/tags/add", otherKey.Id, headers)
+	Process(w, r)
+	test.IsEqualInt(t, w.Code, 401)
+	stored, _ := database.GetMetaDataById(idTransfer)
+	test.IsEqual(t, stored.Tags, models.TagSet{"contract", "renewal"})
+
+	// Owner change requires an admin key with edit permission and must remove owner-scoped tags
+	adminEditKey := generateNewKey(false, idAdmin, "tagadmin", "")
+	adminEditKey.GrantPermission(models.ApiPermEdit)
+	database.SaveApiKey(adminEditKey)
+	w, r = getRecorder("/files/changeOwner", adminEditKey.Id, []test.Header{
+		{Name: "id", Value: idTransfer},
+		{Name: "newOwner", Value: strconv.Itoa(idAdmin)},
+	})
+	Process(w, r)
+	test.IsEqualInt(t, w.Code, 200)
+	stored, _ = database.GetMetaDataById(idTransfer)
+	test.IsEqualInt(t, stored.UserId, idAdmin)
+	test.IsEqualInt(t, len(stored.Tags), 0)
+	var output models.FileApiOutput
+	err := json.Unmarshal(w.Body.Bytes(), &output)
+	test.IsNil(t, err)
+	test.IsEqualInt(t, len(output.Tags), 0)
+
+	// The original owner can no longer see the transferred file in tag-filtered results
+	w, r = getRecorder("/files/list", apiKey.Id, []test.Header{{Name: "tags", Value: "contract"}})
+	Process(w, r)
+	test.IsEqualBool(t, containsId(tagResponseIds(t, w), idTransfer), false)
+
+	// New owner (admin, who may edit all files) tags it, then deletion removes the metadata
+	adminTagKey := tagApiKey(t, idAdmin)
+	headers = []test.Header{
+		{Name: "ids", Value: idTransfer},
+		{Name: "tags", Value: "invoice"},
+		{Name: "versions", Value: strconv.FormatInt(stored.Version, 10)},
+	}
+	w, r = getRecorder("/files/tags/add", adminTagKey.Id, headers)
+	Process(w, r)
+	test.IsEqualInt(t, w.Code, 200)
+	stored, _ = database.GetMetaDataById(idTransfer)
+	test.IsEqual(t, stored.Tags, models.TagSet{"invoice"})
+
+	adminDeleteKey := generateNewKey(false, idAdmin, "tagadmdel", "")
+	adminDeleteKey.GrantPermission(models.ApiPermDelete)
+	database.SaveApiKey(adminDeleteKey)
+	w, r = getRecorder("/files/delete", adminDeleteKey.Id, []test.Header{{Name: "id", Value: idTransfer}})
+	Process(w, r)
+	test.IsEqualInt(t, w.Code, 200)
+	// DeleteFile schedules an asynchronous clean-up goroutine, so wait until the row is gone
+	deadline := time.Now().Add(5 * time.Second)
+	for time.Now().Before(deadline) {
+		if _, exists := database.GetMetaDataById(idTransfer); !exists {
+			return
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	_, ok := database.GetMetaDataById(idTransfer)
+	test.IsEqualBool(t, ok, false)
 }

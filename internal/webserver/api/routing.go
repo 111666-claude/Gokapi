@@ -21,12 +21,16 @@ type apiRoute struct {
 	IsFileRequestApi bool                 // True if the endpoint is used for public uploads
 	AdminOnly        bool                 // True if the endpoint requires admin/superadmin permissions
 	NoJsonResponse   bool                 // True if the endpoint does not always return a JSON response
+	AddTags          bool                 // For tag modification routes: true = add tags, false = remove tags
 	ApiPerm          models.ApiPermission // Required permission to access the endpoint
 	RequestParser    requestParser        // Parser for the supplied parameters
 	execution        apiFunc              // Execution function for the endpoint
 }
 
 func (r apiRoute) Continue(w http.ResponseWriter, request requestParser, user models.User, apiKey models.ApiKey) {
+	if tagRequest, ok := request.(*paramFilesModifyTags); ok {
+		tagRequest.AddTags = r.AddTags
+	}
 	r.execution(w, request, user, apiKey)
 }
 
@@ -72,6 +76,26 @@ var routes = []apiRoute{
 		ApiPerm:       models.ApiPermView,
 		execution:     apiList,
 		RequestParser: &paramFilesListAll{},
+	},
+	{
+		Url:           "/files/listPage",
+		ApiPerm:       models.ApiPermView,
+		execution:     apiListPage,
+		RequestParser: &paramFilesListPage{},
+	},
+	{
+		Url:           "/files/tags/add",
+		ApiPerm:       models.ApiPermEdit,
+		AddTags:       true,
+		execution:     apiModifyTags,
+		RequestParser: &paramFilesModifyTags{},
+	},
+	{
+		Url:           "/files/tags/remove",
+		ApiPerm:       models.ApiPermEdit,
+		AddTags:       false,
+		execution:     apiModifyTags,
+		RequestParser: &paramFilesModifyTags{},
 	},
 	{
 		Url:           "/files/list/",
@@ -307,12 +331,82 @@ type requestParser interface {
 }
 
 type paramFilesListAll struct {
-	ShowFileRequests bool `header:"showFileRequests"`
+	ShowFileRequests bool   `header:"showFileRequests"`
+	Tags             string `header:"tags"`
 	foundHeaders     map[string]bool
 }
 
 func (p *paramFilesListAll) ProcessParameter(_ *http.Request) error {
 	return nil
+}
+
+type paramFilesListPage struct {
+	ShowFileRequests bool   `header:"showFileRequests"`
+	Tags             string `header:"tags"`
+	Cursor           string `header:"cursor"`
+	Limit            int    `header:"limit"`
+	foundHeaders     map[string]bool
+}
+
+func (p *paramFilesListPage) ProcessParameter(_ *http.Request) error {
+	if p.Limit < 0 {
+		return errors.New("limit must not be negative")
+	}
+	return nil
+}
+
+// paramFilesModifyTags carries a batch tag modification. Ids, tags and versions are parallel
+// comma-separated lists; the generator only handles scalar header fields, so splitting and
+// validation happen in ParseRequest/ProcessParameter below.
+type paramFilesModifyTags struct {
+	FileIds       string `header:"ids" required:"true"`
+	TagsHeader    string `header:"tags" required:"true"`
+	Versions      string `header:"versions" required:"true"`
+	AddTags       bool   // true for /files/tags/add, false for /files/tags/remove
+	foundHeaders  map[string]bool
+}
+
+func (p *paramFilesModifyTags) IdsList() []string {
+	return splitCsv(p.FileIds)
+}
+
+func (p *paramFilesModifyTags) TagsList() []string {
+	return splitCsv(p.TagsHeader)
+}
+
+func (p *paramFilesModifyTags) VersionsList() ([]int64, error) {
+	raw := splitCsv(p.Versions)
+	versions := make([]int64, 0, len(raw))
+	for _, value := range raw {
+		version, err := strconv.ParseInt(value, 10, 64)
+		if err != nil {
+			return nil, errors.New("invalid value in header versions supplied")
+		}
+		versions = append(versions, version)
+	}
+	return versions, nil
+}
+
+func (p *paramFilesModifyTags) ProcessParameter(_ *http.Request) error {
+	if len(p.IdsList()) == 0 {
+		return errors.New("header ids is required")
+	}
+	if len(p.TagsList()) == 0 {
+		return errors.New("header tags is required")
+	}
+	return nil
+}
+
+func splitCsv(raw string) []string {
+	if strings.TrimSpace(raw) == "" {
+		return nil
+	}
+	parts := strings.Split(raw, ",")
+	result := make([]string, 0, len(parts))
+	for _, part := range parts {
+		result = append(result, strings.TrimSpace(part))
+	}
+	return result
 }
 
 type paramFilesListSingle struct {

@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/forceu/gokapi/internal/test"
 )
@@ -147,4 +148,46 @@ func TestIndependentTypesDoNotNecessarilyBlock(t *testing.T) {
 	}()
 
 	<-done
+}
+
+// TestLockMultipleDeduplicatesStripes verifies that keys mapping to the same stripe do not
+// cause a self-deadlock within one call and that the returned unlock releases every stripe.
+func TestLockMultipleDeduplicatesStripes(t *testing.T) {
+	var colliding []string
+	for i := 0; i < 5000 && len(colliding) < 3; i++ {
+		key := fmt.Sprintf("collide-%d", i)
+		if getStripeIndex(TypeMetaData, key) == getStripeIndex(TypeMetaData, "base-key") {
+			colliding = append(colliding, key)
+		}
+	}
+	if len(colliding) < 3 {
+		t.Skip("could not find enough keys hashing to the same stripe")
+	}
+	keys := append([]string{"base-key"}, colliding...)
+	keys = append(keys, "base-key") // explicit duplicate id, same stripe as the first entry
+
+	// A single call must not self-deadlock even though several keys share one stripe
+	unlock := LockMultiple(TypeMetaData, keys)
+
+	// While held, another goroutine requesting the same stripe set has to wait
+	acquired := make(chan struct{})
+	go func() {
+		u := LockMultiple(TypeMetaData, keys)
+		u()
+		close(acquired)
+	}()
+	select {
+	case <-acquired:
+		t.Fatal("LockMultiple acquired stripes that were still held by the caller")
+	case <-time.After(100 * time.Millisecond):
+		// expected: goroutine is blocked
+	}
+
+	// Releasing every stripe lets the waiting goroutine proceed
+	unlock()
+	select {
+	case <-acquired:
+	case <-time.After(2 * time.Second):
+		t.Fatal("stripes were not released by the LockMultiple unlock function")
+	}
 }

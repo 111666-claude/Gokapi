@@ -1027,3 +1027,44 @@ async function apiURequestSave(id, name, maxfiles, maxsize, expiry, notes) {
         throw error;
     }
 }
+
+// /files/tags
+
+// apiModifyFileTags adds or removes tags on a batch of files. addTags selects the endpoint;
+// ids, tags and versions are parallel comma-separated lists so the server can reject the
+// whole batch when a version no longer matches.
+async function apiModifyFileTags(addTags, ids, tags, versions) {
+    const apiUrl = addTags ? './api/files/tags/add' : './api/files/tags/remove';
+    const reqPerm = 'PERM_EDIT';
+
+    let token;
+    try {
+        token = await getToken(reqPerm, false);
+    } catch (error) {
+        console.error("Unable to gain permission token:", error);
+        throw error;
+    }
+
+    const requestOptions = {
+        method: 'PUT',
+        headers: {
+            'Content-Type': 'application/json',
+            'apikey': token,
+            'ids': ids,
+            'tags': tags,
+            'versions': versions
+        },
+    };
+    const response = await fetch(apiUrl, requestOptions);
+    if (!response.ok) {
+        let message = `Request failed with status: ${response.status}`;
+        try {
+            const errorData = await response.json();
+            if (errorData.hasOwnProperty("ErrorMessage")) {
+                message = errorData.ErrorMessage;
+            }
+        } catch (ignored) {}
+        throw new Error(message);
+    }
+    return response.json();
+}

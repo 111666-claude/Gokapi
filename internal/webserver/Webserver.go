@@ -10,6 +10,7 @@ import (
 	"crypto/subtle"
 	"embed"
 	"encoding/base64"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"html/template"
@@ -212,6 +213,7 @@ func initTemplates(templateFolderEmbedded embed.FS) {
 
 	funcMap := template.FuncMap{
 		"newAdminButtonContext": newAdminButtonContext,
+		"jsonEncode":            jsonEncode,
 	}
 	if helper.FolderExists("templates") {
 		fmt.Println("Found folder 'templates', using local folder instead of internal template folder")
@@ -1157,6 +1159,13 @@ type adminButtonContext struct {
 // Used internally in templates to create buttons with user context
 func newAdminButtonContext(file models.FileApiOutput, user models.User) adminButtonContext {
 	return adminButtonContext{CurrentFile: file, ActiveUser: &user}
+}
+
+// jsonEncode serialises a value as safe JavaScript/JSON for inline script usage in templates
+func jsonEncode(value any) template.JS {
+	encoded, err := json.Marshal(value)
+	helper.Check(err)
+	return template.JS(encoded)
 }
 
 // Write a cookie if the user has entered a correct password for a password-protected file

@@ -3,6 +3,7 @@ package redis
 import (
 	"bytes"
 	"encoding/gob"
+	"errors"
 	"strings"
 
 	"github.com/forceu/gokapi/internal/helper"
@@ -33,7 +34,11 @@ func dbToMetadata(id string, input []any) (models.File, error) {
 		return models.File{}, err
 	}
 	result.Id = strings.Replace(id, prefixMetaData, "", 1)
-	return unmarshalEncryptionInfo(result)
+	result, err = unmarshalEncryptionInfo(result)
+	if err != nil {
+		return models.File{}, err
+	}
+	return unmarshalTags(result)
 }
 
 func marshalEncryptionInfo(f models.File) (models.File, error) {
@@ -44,7 +49,7 @@ func marshalEncryptionInfo(f models.File) (models.File, error) {
 		return f, err
 	}
 	f.InternalRedisEncryption = encInfo.Bytes()
-	return f, nil
+	return marshalTags(f)
 }
 
 func unmarshalEncryptionInfo(f models.File) (models.File, error) {
@@ -64,6 +69,30 @@ func unmarshalEncryptionInfo(f models.File) (models.File, error) {
 	return f, nil
 }
 
+func marshalTags(f models.File) (models.File, error) {
+	var tagBuf bytes.Buffer
+	if err := gob.NewEncoder(&tagBuf).Encode(f.Tags); err != nil {
+		return f, err
+	}
+	f.InternalRedisTags = tagBuf.Bytes()
+	return f, nil
+}
+
+func unmarshalTags(f models.File) (models.File, error) {
+	if len(f.InternalRedisTags) == 0 {
+		f.Tags = nil
+		return f, nil
+	}
+	var result models.TagSet
+	buf := bytes.NewBuffer(f.InternalRedisTags)
+	if err := gob.NewDecoder(buf).Decode(&result); err != nil {
+		return f, err
+	}
+	f.Tags = result
+	f.InternalRedisTags = nil
+	return f, nil
+}
+
 // GetMetaDataById returns a models.File from the ID passed or false if the id is not valid
 func (p DatabaseProvider) GetMetaDataById(id string) (models.File, bool) {
 	result, ok := p.getHashMap(prefixMetaData + id)
@@ -75,11 +104,88 @@ func (p DatabaseProvider) GetMetaDataById(id string) (models.File, bool) {
 	return file, true
 }
 
-// SaveMetaData stores the metadata of a file to the disk
-func (p DatabaseProvider) SaveMetaData(file models.File) {
+// SaveMetaData stores the metadata of a file to the disk. The stored version is incremented on
+// every save and the returned model carries the new optimistic-concurrency version.
+func (p DatabaseProvider) SaveMetaData(file models.File) models.File {
+	existing, exists := p.GetMetaDataById(file.Id)
+	if exists && file.Version == 0 {
+		file.Version = existing.Version
+	}
+	file.Version++
 	marshalledFile, err := marshalEncryptionInfo(file)
 	helper.Check(err)
 	p.setHashMap(p.buildArgs(prefixMetaData + file.Id).AddFlat(marshalledFile))
+	return file
+}
+
+// UpdateMetaDataTagsAtomically modifies the tags of multiple files using a Redis transaction.
+// Every target is checked with WATCH: if a file is missing or its version has changed since the
+// client read it, the whole transaction aborts and nothing is written.
+func (p DatabaseProvider) UpdateMetaDataTagsAtomically(changes []models.TagChange) error {
+	conn := p.pool.Get()
+	defer conn.Close()
+
+	keys := make([]string, len(changes))
+	for i, change := range changes {
+		keys[i] = p.dbPrefix + prefixMetaData + change.FileId
+	}
+	if err := conn.Send("WATCH", redigo.Args{}.AddFlat(keys)...); err != nil {
+		return err
+	}
+	if err := conn.Flush(); err != nil {
+		return err
+	}
+
+	currentFiles := make([]models.File, len(changes))
+	for i, change := range changes {
+		values, err := redigo.Values(conn.Do("HGETALL", keys[i]))
+		if err != nil {
+			conn.Send("UNWATCH")
+			return err
+		}
+		if len(values) == 0 {
+			conn.Send("UNWATCH")
+			return &models.ErrFileNotFound{FileId: change.FileId}
+		}
+		file, err := dbToMetadata(change.FileId, values)
+		if err != nil {
+			conn.Send("UNWATCH")
+			return err
+		}
+		if file.Version != change.ExpectedVersion {
+			conn.Send("UNWATCH")
+			return &models.ErrVersionMismatch{FileId: change.FileId}
+		}
+		currentFiles[i] = file
+	}
+
+	if err := conn.Send("MULTI"); err != nil {
+		return err
+	}
+	for i, change := range changes {
+		file := currentFiles[i]
+		file.Tags = change.NewTags
+		file.Version++
+		marshalledFile, err := marshalEncryptionInfo(file)
+		if err != nil {
+			return err
+		}
+		if err = conn.Send("HMSET", p.buildArgs(prefixMetaData+file.Id).AddFlat(marshalledFile)...); err != nil {
+			return err
+		}
+	}
+	replies, err := redigo.Values(conn.Do("EXEC"))
+	if err != nil {
+		if errors.Is(err, redigo.ErrNil) {
+			// EXEC returns nil when a WATCHed key was modified concurrently: treat as version conflict
+			return &models.ErrVersionMismatch{FileId: changes[0].FileId}
+		}
+		return err
+	}
+	if replies == nil {
+		return &models.ErrVersionMismatch{FileId: changes[0].FileId}
+	}
+	return nil
 }
 
 // DeleteMetaData deletes information about a file

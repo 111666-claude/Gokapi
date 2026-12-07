@@ -67,8 +67,12 @@ type Database interface {
 	GetAllMetadata() map[string]models.File
 	// GetMetaDataById returns a models.File from the ID passed or false if the id is not valid
 	GetMetaDataById(id string) (models.File, bool)
-	// SaveMetaData stores the metadata of a file to the disk
-	SaveMetaData(file models.File)
+	// SaveMetaData stores the metadata of a file to the disk and returns the stored model,
+	// including the incremented optimistic-concurrency version
+	SaveMetaData(file models.File) models.File
+	// UpdateMetaDataTagsAtomically changes the tags of multiple files. The complete batch is
+	// rejected without any write when a target file does not exist or its version has changed
+	UpdateMetaDataTagsAtomically(changes []models.TagChange) error
 	// DeleteMetaData deletes information about a file
 	DeleteMetaData(id string)
 	// IncreaseDownloadCount increases the download count of a file, preventing race conditions

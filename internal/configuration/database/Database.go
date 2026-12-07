@@ -211,9 +211,17 @@ func GetMetaDataById(id string) (models.File, bool) {
 	return db.GetMetaDataById(id)
 }
 
-// SaveMetaData stores the metadata of a file to the disk
-func SaveMetaData(file models.File) {
-	db.SaveMetaData(file)
+// SaveMetaData stores the metadata of a file to the disk. It returns the stored model, whose
+// Version has been incremented and can be used for the next optimistic-concurrency update.
+func SaveMetaData(file models.File) models.File {
+	return db.SaveMetaData(file)
+}
+
+// UpdateMetaDataTagsAtomically changes the tags of multiple files in a single transaction.
+// If any target file is missing or its Version no longer matches, the whole batch is rejected
+// and nothing is written.
+func UpdateMetaDataTagsAtomically(changes []models.TagChange) error {
+	return db.UpdateMetaDataTagsAtomically(changes)
 }
 
 // DeleteMetaData deletes information about a file

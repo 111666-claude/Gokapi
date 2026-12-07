@@ -93,6 +93,13 @@
   <span id="errormessage" ></span>
 </div>
 		<br><br>
+		<div class="input-group mb-3" style="max-width: 30em;">
+			<span class="input-group-text"><i class="bi bi-tags"></i></span>
+			<input type="text" class="form-control admin-input" id="tagfilter"
+			       placeholder="Filter by tags, comma-separated (e.g. contract, renewal)"
+			       aria-label="Filter by tags" data-allow-regular-paste>
+			<button class="btn btn-outline-light" type="button" id="tagfilter_clear">Clear</button>
+		</div>
 		<div class="table-responsive">
 			<table id="maintable" class="table table-dark">
 				<thead>
@@ -102,6 +109,7 @@
 						<th scope="col" style="text-align: center;">Downloads remaining</th>
 						<th scope="col" style="text-align: center;">Stored until</th>
 						<th scope="col" style="text-align: center;">Downloads</th>
+						<th scope="col" style="text-align: center;">Tags</th>
 						<th scope="col" style="text-align: center;">ID</th>
 						<th scope="col" style="text-align: center; min-width:13em;">Actions</th>
 					</tr>
@@ -126,6 +134,9 @@
 						 <script>insertFormattedDate({{ .ExpireAt }}, "cell-expireatstring-{{ .Id }}");</script>
 				{{ end }}
 						<td id="cell-downloads-{{ .Id }}">{{ .DownloadCount }}</td>
+						<td><span id="tags-{{ .Id }}"></span>
+							<script>registerFileTags({{ .Id | jsonEncode }}, {{ .Tags | jsonEncode }}, {{ .Version }});</script>
+						</td>
 						<td><a id="url-href-{{ .Id }}" target="_blank" href="{{ .UrlDownload }}">{{ .Id }}</a>{{ if .IsPasswordProtected }}  <i title="Password protected" class="bi bi-key"></i>{{ end }}</td>
 						<td>
 						<div class="btn-toolbar justify-content-end" role="toolbar" >
@@ -136,6 +147,7 @@
 						  <div class="btn-group" role="group">
 						     {{ template "admin_button_download" (newAdminButtonContext . $.ActiveUser) }}
 						     {{ template "admin_button_edit" (newAdminButtonContext . $.ActiveUser) }}
+						     {{ template "admin_button_tags" (newAdminButtonContext . $.ActiveUser) }}
 						     {{ template "admin_button_delete" (newAdminButtonContext . $.ActiveUser) }}
 						 </div>
 						</div></td>
@@ -153,7 +165,7 @@
    	 </div>
 	
 	{{ template "admin_modal_edit" }}
-	
+	{{ template "admin_modal_tags" }}
 
 	<div id="toastnotification" class="toastnotification" data-default="URL copied to clipboard">Toast Text</div>
 	<div id="toastnotificationUndo" class="toastnotification">
@@ -189,7 +201,7 @@
 	    "responsive": true,
 	    "order": [], // disables initial sorting
 	    "columnDefs": [ {
-		"targets": 6,
+		"targets": 7,
 		"orderable": false
 		} ],
 	    "paging": false,
@@ -240,7 +252,37 @@
 {{ template "footer" true}}
 {{ end }}
 
+{{ define "admin_modal_tags" }}
 
+	<div class="modal fade" id="modaltags" tabindex="-1" aria-labelledby="m_tagslabel" aria-hidden="true">
+	  <div class="modal-dialog gokapi-dialog">
+	    <div class="modal-content gokapi-dialog">
+	      <div class="modal-header">
+		<h1 class="modal-title fs-5" id="m_tagslabel">Edit tags</h1>
+	      </div>
+	      <div class="modal-body">
+		<input type="hidden" id="tagedit_fileid">
+		<div class="mb-3">
+		  <label class="form-label" for="tagedit_current">Current tags</label>
+		  <input type="text" class="form-control" id="tagedit_current" disabled>
+		</div>
+		<div class="mb-3">
+		  <label class="form-label" for="tagedit_input">Tags to add or remove (comma-separated)</label>
+		  <input type="text" class="form-control admin-input" id="tagedit_input"
+		         placeholder="contract, renewal" data-allow-regular-paste>
+		  <div class="form-text">Tags are owner-scoped and stored per file.</div>
+		</div>
+	      </div>
+	      <div class="modal-footer">
+		<button type="button" class="btn btn-outline-light" data-bs-dismiss="modal">Close</button>
+		<button type="button" class="btn btn-outline-danger" id="tagedit_remove">Remove tags</button>
+		<button type="button" class="btn btn-primary" id="tagedit_add">Add tags</button>
+	      </div>
+	    </div>
+	  </div>
+	</div>
+
+{{ end }}
 
 {{ define "admin_button_download" }}
 			<button
@@ -273,6 +315,20 @@
 
 {{ end }}
 
+
+{{ define "admin_button_tags" }}
+			<button
+			    type="button"
+			    title="Edit tags"
+			    {{ if and (ne .ActiveUser.Id .CurrentFile.UploaderId) (not .ActiveUser.HasPermissionEditOtherUploads) }}
+			    	disabled
+			    {{ end }}
+			    class="btn btn-outline-light btn-sm"
+			    onclick="openTagEditor('{{.CurrentFile.Id}}');">
+		   	    <i class="bi bi-tags"></i>
+			</button>
+
+{{ end }}
 
 {{ define "admin_button_delete" }}
 			<button id="button-delete-{{ .CurrentFile.Id}}"

@@ -31,12 +31,128 @@ func (p *paramFilesListAll) ParseRequest(r *http.Request) error {
 		}
 	}
 
+	// RequestParser header value "tags", required: false
+	exists, err = checkHeaderExists(r, "tags", false, true)
+	if err != nil {
+		return err
+	}
+	p.foundHeaders["tags"] = exists
+	if exists {
+		p.Tags = r.Header.Get("tags")
+	}
+
 	return p.ProcessParameter(r)
 }
 
 // New returns a new instance of paramFilesListAll struct
 func (p *paramFilesListAll) New() requestParser {
 	return &paramFilesListAll{}
+}
+
+// ParseRequest reads r and saves the passed header values in the paramFilesListPage struct
+// In the end, ProcessParameter() is called
+func (p *paramFilesListPage) ParseRequest(r *http.Request) error {
+	var err error
+	var exists bool
+	p.foundHeaders = make(map[string]bool)
+
+	// RequestParser header value "showFileRequests", required: false
+	exists, err = checkHeaderExists(r, "showFileRequests", false, false)
+	if err != nil {
+		return err
+	}
+	p.foundHeaders["showFileRequests"] = exists
+	if exists {
+		p.ShowFileRequests, err = parseHeaderBool(r, "showFileRequests")
+		if err != nil {
+			return fmt.Errorf("invalid value in header showFileRequests supplied")
+		}
+	}
+
+	// RequestParser header value "tags", required: false
+	exists, err = checkHeaderExists(r, "tags", false, true)
+	if err != nil {
+		return err
+	}
+	p.foundHeaders["tags"] = exists
+	if exists {
+		p.Tags = r.Header.Get("tags")
+	}
+
+	// RequestParser header value "cursor", required: false
+	exists, err = checkHeaderExists(r, "cursor", false, true)
+	if err != nil {
+		return err
+	}
+	p.foundHeaders["cursor"] = exists
+	if exists {
+		p.Cursor = r.Header.Get("cursor")
+	}
+
+	// RequestParser header value "limit", required: false
+	exists, err = checkHeaderExists(r, "limit", false, false)
+	if err != nil {
+		return err
+	}
+	p.foundHeaders["limit"] = exists
+	if exists {
+		p.Limit, err = parseHeaderInt(r, "limit")
+		if err != nil {
+			return fmt.Errorf("invalid value in header limit supplied")
+		}
+	}
+
+	return p.ProcessParameter(r)
+}
+
+// New returns a new instance of paramFilesListPage struct
+func (p *paramFilesListPage) New() requestParser {
+	return &paramFilesListPage{}
+}
+
+// ParseRequest reads r and saves the passed header values in the paramFilesModifyTags struct
+// In the end, ProcessParameter() is called
+func (p *paramFilesModifyTags) ParseRequest(r *http.Request) error {
+	var err error
+	var exists bool
+	p.foundHeaders = make(map[string]bool)
+
+	// RequestParser header value "ids", required: true
+	exists, err = checkHeaderExists(r, "ids", true, true)
+	if err != nil {
+		return err
+	}
+	p.foundHeaders["ids"] = exists
+	if exists {
+		p.FileIds = r.Header.Get("ids")
+	}
+
+	// RequestParser header value "tags", required: true
+	exists, err = checkHeaderExists(r, "tags", true, true)
+	if err != nil {
+		return err
+	}
+	p.foundHeaders["tags"] = exists
+	if exists {
+		p.TagsHeader = r.Header.Get("tags")
+	}
+
+	// RequestParser header value "versions", required: true
+	exists, err = checkHeaderExists(r, "versions", true, true)
+	if err != nil {
+		return err
+	}
+	p.foundHeaders["versions"] = exists
+	if exists {
+		p.Versions = r.Header.Get("versions")
+	}
+
+	return p.ProcessParameter(r)
+}
+
+// New returns a new instance of paramFilesModifyTags struct
+func (p *paramFilesModifyTags) New() requestParser {
+	return &paramFilesModifyTags{}
 }
 
 // ParseRequest parses the header file. As paramFilesListSingle has no fields with the

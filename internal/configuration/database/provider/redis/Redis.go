@@ -21,7 +21,7 @@ type DatabaseProvider struct {
 }
 
 // DatabaseSchemeVersion contains the version number to be expected from the current database. If lower, an upgrade will be performed
-const DatabaseSchemeVersion = 8
+const DatabaseSchemeVersion = 9
 
 // New returns an instance
 func New(dbConfig models.DbConnection) (DatabaseProvider, error) {
@@ -175,6 +175,14 @@ func (p DatabaseProvider) Upgrade(currentDbVersion int) {
 					}
 				}
 			}
+		}
+	}
+	// < v2.3.0: owner-scoped file tags and optimistic-concurrency version.
+	// Redis hashes are schemaless, so missing fields default to their zero values; re-saving every
+	// file once initialises the TagsBlob and Version fields without changing any visible data.
+	if currentDbVersion < 9 {
+		for _, file := range p.GetAllMetadata() {
+			p.SaveMetaData(file)
 		}
 	}
 }

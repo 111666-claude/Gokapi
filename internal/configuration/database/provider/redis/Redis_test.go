@@ -1,6 +1,7 @@
 package redis
 
 import (
+	"errors"
 	"log"
 	"os"
 	"slices"
@@ -286,6 +287,7 @@ func TestDatabaseProvider_IncreaseDownloadCount(t *testing.T) {
 	test.IsEqualInt(t, retrievedFile.DownloadCount, 3)
 	test.IsEqualInt(t, retrievedFile.DownloadsRemaining, 11)
 	newFile.DownloadCount = 3
+	newFile.Version = 1 // first save assigns version 1; download count updates do not change the version
 	test.IsEqual(t, retrievedFile, newFile)
 
 	dbInstance.IncreaseDownloadCount(newFile.Id, true)
@@ -635,4 +637,66 @@ func TestUsers(t *testing.T) {
 	_, err = dbToUser([]any{"invalid"})
 	test.IsNotNil(t, err)
 	defer instance.Close()
+}
+
+func TestUpdateMetaDataTagsAtomically(t *testing.T) {
+	instance, err := New(config)
+	test.IsNil(t, err)
+	dbInstance = instance
+
+	fileA := models.File{Id: "tagFileA", Name: "a.txt", Tags: models.TagSet{"contract"}}
+	fileB := models.File{Id: "tagFileB", Name: "b.txt"}
+	fileA = dbInstance.SaveMetaData(fileA)
+	fileB = dbInstance.SaveMetaData(fileB)
+	test.IsEqualInt64(t, fileA.Version, 1)
+	test.IsEqualInt64(t, fileB.Version, 1)
+
+	err = dbInstance.UpdateMetaDataTagsAtomically([]models.TagChange{
+		{FileId: fileA.Id, NewTags: models.TagSet{"contract", "renewal"}, ExpectedVersion: 1},
+		{FileId: fileB.Id, NewTags: models.TagSet{"renewal"}, ExpectedVersion: 1},
+	})
+	test.IsNil(t, err)
+	storedA, ok := dbInstance.GetMetaDataById(fileA.Id)
+	test.IsEqualBool(t, ok, true)
+	test.IsEqual(t, storedA.Tags, models.TagSet{"contract", "renewal"})
+	test.IsEqualInt64(t, storedA.Version, 2)
+	storedB, ok := dbInstance.GetMetaDataById(fileB.Id)
+	test.IsEqualBool(t, ok, true)
+	test.IsEqual(t, storedB.Tags, models.TagSet{"renewal"})
+	test.IsEqualInt64(t, storedB.Version, 2)
+
+	// Stale version on one target: WATCH must abort the whole transaction without any write
+	err = dbInstance.UpdateMetaDataTagsAtomically([]models.TagChange{
+		{FileId: fileA.Id, NewTags: models.TagSet{"stale"}, ExpectedVersion: 2},
+		{FileId: fileB.Id, NewTags: models.TagSet{"stale"}, ExpectedVersion: 1}, // stale
+	})
+	if err == nil {
+		t.Fatal("expected version mismatch error")
+	}
+	var mismatch *models.ErrVersionMismatch
+	if !errors.As(err, &mismatch) {
+		t.Fatalf("expected ErrVersionMismatch, got %v", err)
+	}
+	test.IsEqualString(t, mismatch.FileId, fileB.Id)
+	storedA, _ = dbInstance.GetMetaDataById(fileA.Id)
+	storedB, _ = dbInstance.GetMetaDataById(fileB.Id)
+	test.IsEqual(t, storedA.Tags, models.TagSet{"contract", "renewal"})
+	test.IsEqual(t, storedB.Tags, models.TagSet{"renewal"})
+	test.IsEqualInt64(t, storedA.Version, 2)
+	test.IsEqualInt64(t, storedB.Version, 2)
+
+	// Unknown target id: again nothing may be written
+	err = dbInstance.UpdateMetaDataTagsAtomically([]models.TagChange{
+		{FileId: "doesNotExist", NewTags: models.TagSet{"x"}, ExpectedVersion: 1},
+		{FileId: fileA.Id, NewTags: models.TagSet{"x"}, ExpectedVersion: 2},
+	})
+	var notFound *models.ErrFileNotFound
+	if !errors.As(err, &notFound) {
+		t.Fatalf("expected ErrFileNotFound, got %v", err)
+	}
+	storedA, _ = dbInstance.GetMetaDataById(fileA.Id)
+	test.IsEqual(t, storedA.Tags, models.TagSet{"contract", "renewal"})
+
+	dbInstance.DeleteMetaData(fileA.Id)
+	dbInstance.DeleteMetaData(fileB.Id)
 }
