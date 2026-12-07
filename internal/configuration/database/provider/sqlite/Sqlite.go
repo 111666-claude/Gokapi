@@ -22,7 +22,7 @@ type DatabaseProvider struct {
 }
 
 // DatabaseSchemeVersion contains the version number to be expected from the current database. If lower, an upgrade will be performed
-const DatabaseSchemeVersion = 15
+const DatabaseSchemeVersion = 16
 
 // New returns an instance
 func New(dbConfig models.DbConnection) (DatabaseProvider, error) {
@@ -128,6 +128,12 @@ func (p DatabaseProvider) Upgrade(currentDbVersion int) {
 				}
 			}
 		}
+	}
+	// Adds support for complete submissions in file requests
+	if currentDbVersion < 16 {
+		err := p.rawSqlite(`ALTER TABLE UploadRequests ADD COLUMN "RequiresConfirm" INTEGER NOT NULL DEFAULT 0;
+		ALTER TABLE FileMetaData ADD COLUMN "PendingPublish" INTEGER NOT NULL DEFAULT 0;`)
+		helper.Check(err)
 	}
 }
 
@@ -240,6 +246,7 @@ func (p DatabaseProvider) createNewDatabase() error {
 			"UploadDate"	INTEGER NOT NULL,
 			"PendingDeletion"	INTEGER NOT NULL,
 			"UploadRequestId"	TEXT NOT NULL,
+			"PendingPublish"	INTEGER NOT NULL DEFAULT 0,
 			PRIMARY KEY("Id")
 		);
 		CREATE TABLE "Hotlinks" (
@@ -274,6 +281,7 @@ func (p DatabaseProvider) createNewDatabase() error {
 			"creation"	INTEGER NOT NULL,
 			"apiKey"	TEXT NOT NULL UNIQUE,
 			"note"	TEXT NOT NULL,
+			"RequiresConfirm"	INTEGER NOT NULL DEFAULT 0,
 			PRIMARY KEY("id")
 		);
 		CREATE TABLE "Statistics" (

@@ -461,6 +461,14 @@ func apiChunkUploadRequestAdd(w http.ResponseWriter, r requestParser, user model
 }
 
 func checkFileRequestAndApiKey(fileRequestId string, apiKey models.ApiKey) (models.FileRequest, bool, int, int, string) {
+	return checkFileRequestAccess(fileRequestId, apiKey, true)
+}
+
+// checkFileRequestAccess validates that the file request exists, the API key matches
+// and the request has not expired. If enforceFileCount is true, it also verifies that
+// the maximum file count has not been reached yet, which is only relevant for endpoints
+// that accept new uploads
+func checkFileRequestAccess(fileRequestId string, apiKey models.ApiKey, enforceFileCount bool) (models.FileRequest, bool, int, int, string) {
 	fileRequest, ok := filerequest.Get(fileRequestId)
 	if !ok {
 		return models.FileRequest{}, false, http.StatusNotFound, errorcodes.NotFound, "FileRequest does not exist with the given ID"
@@ -471,7 +479,7 @@ func checkFileRequestAndApiKey(fileRequestId string, apiKey models.ApiKey) (mode
 	if !fileRequest.IsUnlimitedTime() && fileRequest.Expiry < time.Now().Unix() {
 		return models.FileRequest{}, false, http.StatusUnauthorized, errorcodes.RequestExpired, "Filerequest has expired"
 	}
-	if !fileRequest.IsUnlimitedFiles() && fileRequest.UploadedFiles >= fileRequest.MaxFiles {
+	if enforceFileCount && !fileRequest.IsUnlimitedFiles() && fileRequest.UploadedFiles >= fileRequest.MaxFiles {
 		return models.FileRequest{}, false, http.StatusUnauthorized, errorcodes.CannotUploadMoreFiles, "Max file count has already been reached for this file request"
 	}
 	return fileRequest, true, 0, 0, ""
@@ -543,6 +551,7 @@ func apiChunkUploadRequestComplete(w http.ResponseWriter, r requestParser, user 
 	uploadParams := fileupload.CreateUploadConfig(0,
 		0, "", true, true,
 		false, request.FileSize, fileRequest.Id)
+	uploadParams.IsPendingPublish = fileRequest.RequiresConfirm
 	if request.IsNonBlocking {
 		go doBlockingPartCompleteChunk(nil, request.Uuid, request.FileHeader, user, uploadParams)
 		_, _ = io.WriteString(w, "{\"result\":\"OK\"}")
@@ -593,6 +602,9 @@ func getFilesForUser(user models.User, includeUploadRequests, onlyEndToEndEncryp
 	config := configuration.Get()
 	for _, element := range database.GetAllMetadata() {
 		if !includeUploadRequests && element.IsFileRequest() {
+			continue
+		}
+		if element.IsPendingPublish() {
 			continue
 		}
 		if onlyEndToEndEncryptedFiles && !element.Encryption.IsEndToEndEncrypted {
@@ -670,6 +682,10 @@ func apiDownloadZip(w http.ResponseWriter, r requestParser, user models.User, _ 
 			return
 		}
 		for _, file := range filerequest.GetAllFiles(fRequest) {
+			if file.IsPendingPublish() {
+				// Files of an unconfirmed complete submission are not downloadable
+				continue
+			}
 			if file.UserId != user.Id && !user.HasPermission(models.UserPermListOtherUploads) {
 				w.Header().Set("Content-Type", "application/json; charset=UTF-8")
 				sendError(w, http.StatusUnauthorized, errorcodes.NoPermission, "No permission to download file request")
@@ -1205,6 +1221,88 @@ func apiURequestDelete(w http.ResponseWriter, r requestParser, user models.User,
 	_, _ = w.Write([]byte("{\"result\":\"OK\"}"))
 }
 
+// apiURequestPendingList returns all files that have been uploaded to a file request
+// with required confirmation, but have not been published yet. This allows the uploader
+// to review the submission before confirming it
+func apiURequestPendingList(w http.ResponseWriter, r requestParser, _ models.User, apikey models.ApiKey) {
+	request, ok := r.(*paramURequestPendingList)
+	if !ok {
+		panic("invalid parameter passed")
+	}
+	fileRequest, ok, status, errorCode, errorMsg := checkFileRequestAccess(request.Id, apikey, false)
+	if !ok {
+		sendError(w, status, errorCode, errorMsg)
+		return
+	}
+	if !fileRequest.RequiresConfirm {
+		sendError(w, http.StatusBadRequest, errorcodes.UnspecifiedError, "This file request does not require a complete submission")
+		return
+	}
+	type pendingFile struct {
+		Id         string `json:"id"`
+		Name       string `json:"name"`
+		Size       string `json:"size"`
+		SizeBytes  int64  `json:"sizebytes"`
+		UploadDate int64  `json:"uploaddate"`
+	}
+	pendingFiles := filerequest.GetPendingFiles(fileRequest)
+	result := make([]pendingFile, 0, len(pendingFiles))
+	for _, file := range pendingFiles {
+		result = append(result, pendingFile{
+			Id:         file.Id,
+			Name:       file.Name,
+			Size:       file.Size,
+			SizeBytes:  file.SizeBytes,
+			UploadDate: file.UploadDate,
+		})
+	}
+	output, err := json.Marshal(result)
+	helper.Check(err)
+	_, _ = w.Write(output)
+}
+
+// apiURequestPublish confirms a complete submission. All pending files are published
+// atomically: either all of them become visible to the request owner or none do
+func apiURequestPublish(w http.ResponseWriter, r requestParser, _ models.User, apikey models.ApiKey) {
+	request, ok := r.(*paramURequestPublish)
+	if !ok {
+		panic("invalid parameter passed")
+	}
+	fileRequest, ok, status, errorCode, errorMsg := checkFileRequestAccess(request.Id, apikey, false)
+	if !ok {
+		sendError(w, status, errorCode, errorMsg)
+		return
+	}
+	if !fileRequest.RequiresConfirm {
+		sendError(w, http.StatusBadRequest, errorcodes.UnspecifiedError, "This file request does not require a complete submission")
+		return
+	}
+	publishedFiles, err := filerequest.Publish(fileRequest)
+	if err != nil {
+		if errors.Is(err, filerequest.ErrNoPendingFiles) {
+			sendError(w, http.StatusConflict, errorcodes.UnspecifiedError, "No files are waiting to be published. The submission might have already been confirmed.")
+			return
+		}
+		if errors.Is(err, filerequest.ErrRequestNotFound) {
+			sendError(w, http.StatusNotFound, errorcodes.NotFound, "FileRequest does not exist with the given ID")
+			return
+		}
+		sendError(w, http.StatusBadRequest, errorcodes.UnspecifiedError, err.Error())
+		return
+	}
+	type publishResult struct {
+		Result string   `json:"Result"`
+		Files  []string `json:"Files"`
+	}
+	fileNames := make([]string, 0, len(publishedFiles))
+	for _, file := range publishedFiles {
+		fileNames = append(fileNames, file.Name)
+	}
+	output, err := json.Marshal(publishResult{Result: "OK", Files: fileNames})
+	helper.Check(err)
+	_, _ = w.Write(output)
+}
+
 func isUserAllowedUnlimited(request *paramURequestSave, isNewRequest bool, user models.User) bool {
 	if user.IsAdmin() {
 		return true
@@ -1275,6 +1373,9 @@ func apiURequestSave(w http.ResponseWriter, r requestParser, user models.User, _
 	}
 	if request.IsNotesSet {
 		uploadRequest.Notes = request.Notes
+	}
+	if request.IsConfirmSet {
+		uploadRequest.RequiresConfirm = request.RequiresConfirm
 	}
 	database.SaveFileRequest(uploadRequest)
 	uploadRequest, ok = filerequest.Get(uploadRequest.Id)

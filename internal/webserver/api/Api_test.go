@@ -1870,3 +1870,142 @@ func TestChunkCompleteSanitisationUnit(t *testing.T) {
 	test.IsEqualBool(t, strings.Contains(p.FileHeader.Filename, "\r"), false)
 	test.IsEqualBool(t, strings.Contains(p.FileHeader.Filename, "\n"), false)
 }
+
+func TestUploadRequestCompleteSubmission(t *testing.T) {
+	adminKey := generateNewKey(false, idAdmin, "", "")
+	adminKey.GrantPermission(models.ApiPermManageFileRequests)
+	database.SaveApiKey(adminKey)
+
+	// Create a file request that requires a complete submission
+	w, r := getRecorder("/uploadrequest/save", adminKey.Id, []test.Header{
+		{Name: "name", Value: "Confirm Test"},
+		{Name: "maxfiles", Value: "3"},
+		{Name: "requireconfirm", Value: "true"},
+	})
+	Process(w, r)
+	test.IsEqualInt(t, w.Code, 200)
+	var savedRequest models.FileRequest
+	err := json.Unmarshal(w.Body.Bytes(), &savedRequest)
+	test.IsNil(t, err)
+	test.IsEqualBool(t, savedRequest.RequiresConfirm, true)
+	test.IsEqualInt(t, savedRequest.MaxFiles, 3)
+	requestId := savedRequest.Id
+	guestKey := savedRequest.ApiKey
+
+	// Simulate three uploaded files that are waiting to be published
+	expireFuture := time.Now().Add(time.Hour).Unix()
+	pendingIds := []string{"apiConfirmFile1", "apiConfirmFile2", "apiConfirmFile3"}
+	pendingShas := []string{
+		"apiconfirmsha000000000000000000000000001",
+		"apiconfirmsha000000000000000000000000002",
+		"apiconfirmsha000000000000000000000000003",
+	}
+	for i, fileId := range pendingIds {
+		err = os.WriteFile(configuration.Get().DataDir+"/"+pendingShas[i], []byte("data-"+fileId), 0o600)
+		test.IsNil(t, err)
+		database.SaveMetaData(models.File{
+			Id:                 fileId,
+			Name:               fileId + ".txt",
+			SHA1:               pendingShas[i],
+			SizeBytes:          10,
+			UploadRequestId:    requestId,
+			UploadDate:         time.Now().Unix(),
+			UnlimitedDownloads: true,
+			PendingPublish:     true,
+			ExpireAt:           expireFuture,
+		})
+	}
+
+	// The pending list requires the API key associated with the file request
+	w, r = getRecorder("/uploadrequest/pending/list", adminKey.Id, []test.Header{
+		{Name: "id", Value: requestId},
+	})
+	Process(w, r)
+	test.IsEqualInt(t, w.Code, 401)
+
+	// The pending list contains all three files for the manifest preview
+	w, r = getRecorder("/uploadrequest/pending/list", guestKey, []test.Header{
+		{Name: "id", Value: requestId},
+	})
+	Process(w, r)
+	test.IsEqualInt(t, w.Code, 200)
+	var pendingList []struct {
+		Id   string `json:"id"`
+		Name string `json:"name"`
+	}
+	err = json.Unmarshal(w.Body.Bytes(), &pendingList)
+	test.IsNil(t, err)
+	test.IsEqualInt(t, len(pendingList), 3)
+
+	// Publishing with a wrong API key is not possible
+	w, r = getRecorder("/uploadrequest/publish", adminKey.Id, []test.Header{
+		{Name: "id", Value: requestId},
+	})
+	Process(w, r)
+	test.IsEqualInt(t, w.Code, 401)
+
+	// Confirm the complete submission
+	w, r = getRecorder("/uploadrequest/publish", guestKey, []test.Header{
+		{Name: "id", Value: requestId},
+	})
+	Process(w, r)
+	test.IsEqualInt(t, w.Code, 200)
+	test.ResponseBodyContains(t, w, `"Result":"OK"`)
+
+	// A second confirmation fails, as nothing is pending anymore
+	w, r = getRecorder("/uploadrequest/publish", guestKey, []test.Header{
+		{Name: "id", Value: requestId},
+	})
+	Process(w, r)
+	test.IsEqualInt(t, w.Code, 409)
+
+	// The visible set of the owner now contains exactly the three files
+	w, r = getRecorder("/uploadrequest/list/"+requestId, adminKey.Id, []test.Header{{}})
+	Process(w, r)
+	test.IsEqualInt(t, w.Code, 200)
+	var listedRequest models.FileRequest
+	err = json.Unmarshal(w.Body.Bytes(), &listedRequest)
+	test.IsNil(t, err)
+	test.IsEqualInt(t, listedRequest.UploadedFiles, 3)
+	test.IsEqualInt(t, listedRequest.PendingUploads, 0)
+
+	// The pending list is empty after publishing
+	w, r = getRecorder("/uploadrequest/pending/list", guestKey, []test.Header{
+		{Name: "id", Value: requestId},
+	})
+	Process(w, r)
+	test.IsEqualInt(t, w.Code, 200)
+	err = json.Unmarshal(w.Body.Bytes(), &pendingList)
+	test.IsNil(t, err)
+	test.IsEqualInt(t, len(pendingList), 0)
+}
+
+func TestUploadRequestPublishWithoutConfirmMode(t *testing.T) {
+	adminKey := generateNewKey(false, idAdmin, "", "")
+	adminKey.GrantPermission(models.ApiPermManageFileRequests)
+	database.SaveApiKey(adminKey)
+
+	// Create a regular file request without required confirmation
+	w, r := getRecorder("/uploadrequest/save", adminKey.Id, []test.Header{
+		{Name: "name", Value: "No Confirm Test"},
+	})
+	Process(w, r)
+	test.IsEqualInt(t, w.Code, 200)
+	var savedRequest models.FileRequest
+	err := json.Unmarshal(w.Body.Bytes(), &savedRequest)
+	test.IsNil(t, err)
+	test.IsEqualBool(t, savedRequest.RequiresConfirm, false)
+
+	// Publishing and listing pending files is not possible for regular requests
+	w, r = getRecorder("/uploadrequest/publish", savedRequest.ApiKey, []test.Header{
+		{Name: "id", Value: savedRequest.Id},
+	})
+	Process(w, r)
+	test.IsEqualInt(t, w.Code, 400)
+
+	w, r = getRecorder("/uploadrequest/pending/list", savedRequest.ApiKey, []test.Header{
+		{Name: "id", Value: savedRequest.Id},
+	})
+	Process(w, r)
+	test.IsEqualInt(t, w.Code, 400)
+}

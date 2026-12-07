@@ -188,10 +188,10 @@ function loadFileRequestDefaults() {
         defaultExpiry = Math.floor(defaultDate.getTime() / 1000);
     }
 
-    setModalValues("", "", defaultMaxFiles, defaultMaxSize, defaultExpiry, "");
+    setModalValues("", "", defaultMaxFiles, defaultMaxSize, defaultExpiry, "", false);
 }
 
-function setModalValues(id, name, maxFiles, maxSize, expiry, notes) {
+function setModalValues(id, name, maxFiles, maxSize, expiry, notes, requiresConfirm) {
     document.getElementById("freqId").value = id;
 
     if (name === null) {
@@ -269,10 +269,11 @@ function setModalValues(id, name, maxFiles, maxSize, expiry, notes) {
         createCalendar("mi_expiry", expiry);
     }
     document.getElementById("mNotes").value = notes;
+    document.getElementById("mc_requireconfirm").checked = requiresConfirm === true;
 }
 
-function editFileRequest(id, name, maxFiles, maxSize, expiry, notes) {
-    setModalValues(id, name, maxFiles, maxSize, expiry, notes);
+function editFileRequest(id, name, maxFiles, maxSize, expiry, notes, requiresConfirm) {
+    setModalValues(id, name, maxFiles, maxSize, expiry, notes, requiresConfirm);
     document.getElementById("m_urequestlabel").innerText = "Edit File Request";
     $('#addEditModal').modal('show');
 
@@ -302,8 +303,10 @@ function saveFileRequest() {
         expiry = document.getElementById("mi_expiry").value;
     }
 
+    const requiresConfirm = document.getElementById("mc_requireconfirm").checked;
+
     buttonSave.disabled = true;
-    apiURequestSave(id, name, maxFiles, maxSize, expiry, notes)
+    apiURequestSave(id, name, maxFiles, maxSize, expiry, notes, requiresConfirm)
         .then(data => {
             document.getElementById("b_fr_save").disabled = false;
             insertOrReplaceFileRequest(data);
@@ -476,7 +479,7 @@ function createFileRequestRow(jsonResult, user) {
     editBtn.className = "btn btn-outline-light btn-sm";
     editBtn.title = "Edit request";
     editBtn.onclick = () =>
-        editFileRequest(jsonResult.id, jsonResult.name, jsonResult.maxfiles, jsonResult.maxsize, jsonResult.expiry, jsonResult.notes);
+        editFileRequest(jsonResult.id, jsonResult.name, jsonResult.maxfiles, jsonResult.maxsize, jsonResult.expiry, jsonResult.notes, jsonResult.requiresconfirm);
 
     editBtn.appendChild(icon("bi-pencil"));
 

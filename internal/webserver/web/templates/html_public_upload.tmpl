@@ -42,6 +42,12 @@
             </ul>
           </div>
 {{ end }}
+{{ if .FileRequest.RequiresConfirm }}
+          <div class="info-box">
+            <h6>Complete submission required</h6>
+            <p class="mb-0">Your files will only be submitted once you confirm the complete submission after uploading. Until then, nothing is visible to the recipient.</p>
+          </div>
+{{ end }}
           <label for="fileInput" id="uploadBox" class="upload-box text-center w-100">
             <p class="mb-2 fs-5">Drag & drop files here</p>
             <p class="mb-0 opacity-75">or paste or click to select</p>
@@ -53,6 +59,18 @@
 		  Upload Files
 	    </button>
           </div>
+{{ if .FileRequest.RequiresConfirm }}
+          <div id="reviewSection" class="mt-4" style="display: none">
+            <h5 class="text-center">Review your submission</h5>
+            <p class="text-center opacity-75">The following files have been uploaded and are waiting to be submitted. Nothing is visible to the recipient until you confirm.</p>
+            <ul id="reviewFileList" class="list-group list-group-flush mb-3"></ul>
+            <div class="text-center">
+              <button class="btn btn-upload-custom" onClick="confirmSubmission();" id="confirmbutton">
+                Confirm submission
+              </button>
+            </div>
+          </div>
+{{ end }}
         </div>
       </div>
     </div>
@@ -111,6 +129,9 @@ const RESERVE_URL = API_BASE + "reserve";
 const UNRESERVE_URL = API_BASE + "unreserve";
 const UPLOAD_URL = API_BASE + "add";
 const COMPLETE_URL = API_BASE + "complete";
+const REQUIRES_CONFIRM = {{ .FileRequest.RequiresConfirm }};
+const PENDING_LIST_URL = "./api/uploadrequest/pending/list";
+const PUBLISH_URL = "./api/uploadrequest/publish";
 const FILE_REQUEST_ID = "{{ .FileRequest.Id }}";
 const API_KEY = "{{ .FileRequest.ApiKey }}";
 const MAX_FILE_SIZE = {{.FileRequest.CombinedMaxSize}} * 1024 * 1024;

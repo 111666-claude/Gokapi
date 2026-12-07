@@ -1342,12 +1342,75 @@ func (p *paramURequestSave) ParseRequest(r *http.Request) error {
 		}
 	}
 
+	// RequestParser header value "requireconfirm", required: false
+	exists, err = checkHeaderExists(r, "requireconfirm", false, false)
+	if err != nil {
+		return err
+	}
+	p.foundHeaders["requireconfirm"] = exists
+	if exists {
+		p.RequiresConfirm, err = parseHeaderBool(r, "requireconfirm")
+		if err != nil {
+			return fmt.Errorf("invalid value in header requireconfirm supplied")
+		}
+	}
+
 	return p.ProcessParameter(r)
 }
 
 // New returns a new instance of paramURequestSave struct
 func (p *paramURequestSave) New() requestParser {
 	return &paramURequestSave{}
+}
+
+// ParseRequest reads r and saves the passed header values in the paramURequestPendingList struct
+// In the end, ProcessParameter() is called
+func (p *paramURequestPendingList) ParseRequest(r *http.Request) error {
+	var err error
+	var exists bool
+	p.foundHeaders = make(map[string]bool)
+
+	// RequestParser header value "id", required: true
+	exists, err = checkHeaderExists(r, "id", true, true)
+	if err != nil {
+		return err
+	}
+	p.foundHeaders["id"] = exists
+	if exists {
+		p.Id = r.Header.Get("id")
+	}
+
+	return p.ProcessParameter(r)
+}
+
+// New returns a new instance of paramURequestPendingList struct
+func (p *paramURequestPendingList) New() requestParser {
+	return &paramURequestPendingList{}
+}
+
+// ParseRequest reads r and saves the passed header values in the paramURequestPublish struct
+// In the end, ProcessParameter() is called
+func (p *paramURequestPublish) ParseRequest(r *http.Request) error {
+	var err error
+	var exists bool
+	p.foundHeaders = make(map[string]bool)
+
+	// RequestParser header value "id", required: true
+	exists, err = checkHeaderExists(r, "id", true, true)
+	if err != nil {
+		return err
+	}
+	p.foundHeaders["id"] = exists
+	if exists {
+		p.Id = r.Header.Get("id")
+	}
+
+	return p.ProcessParameter(r)
+}
+
+// New returns a new instance of paramURequestPublish struct
+func (p *paramURequestPublish) New() requestParser {
+	return &paramURequestPublish{}
 }
 
 // ParseRequest parses the header file. As paramURequestListSingle has no fields with the

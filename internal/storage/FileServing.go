@@ -54,6 +54,10 @@ var ErrorFileNotFound = errors.New("file not found")
 // ErrorInvalidPresign is raised when an invalid presign key has been passed or it has expired
 var ErrorInvalidPresign = errors.New("invalid presign")
 
+// PendingPublishExpiry is the duration after which an unconfirmed file of a complete
+// submission expires and can be safely cleaned up
+const PendingPublishExpiry = 24 * time.Hour
+
 // NewFile creates a new file in the system. Called after an upload from the API has been completed. If a file with the same sha1 hash
 // already exists, it is deduplicated. This function gathers information about the file, creates an ID and saves
 // it into the global configuration. It is now only used by the API, the web UI uses NewFileFromChunk
@@ -312,6 +316,14 @@ func createNewMetaData(hash string, fileHeader chunking.FileHeader, userId int, 
 		PasswordHash:       configuration.HashPassword(params.Password, false, ""),
 		UserId:             userId,
 		UploadRequestId:    params.FileRequestId,
+	}
+	if params.IsPendingPublish {
+		// Files that still need to be confirmed as part of a complete submission are
+		// temporary objects. They expire after PendingPublishExpiry, so that they can
+		// be safely cleaned up if the submission is never confirmed.
+		file.PendingPublish = true
+		file.UnlimitedTime = false
+		file.ExpireAt = time.Now().Add(PendingPublishExpiry).Unix()
 	}
 	if params.IsEndToEndEncrypted {
 		file.Encryption = models.EncryptionInfo{IsEndToEndEncrypted: true, IsEncrypted: true}
@@ -586,6 +598,9 @@ func GetFile(id string) (models.File, bool) {
 		return emptyResult, false
 	}
 	if file.IsPendingForDeletion() {
+		return emptyResult, false
+	}
+	if file.IsPendingPublish() {
 		return emptyResult, false
 	}
 	if IsExpiredFile(file, time.Now().Unix()) {

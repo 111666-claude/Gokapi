@@ -413,7 +413,7 @@ async function startUpload() {
             filesMap.get(uuid).removed = true;
             maxFilesRemaining--;
 
-            if (maxFilesRemaining === 0) showModal("alluploaded");
+            if (maxFilesRemaining === 0 && !REQUIRES_CONFIRM) showModal("alluploaded");
 
         } catch (err) {
             if (err.message === "Cancelled" || entry.controller.signal.aborted) {
@@ -429,6 +429,83 @@ async function startUpload() {
             elements.removeBtn.innerHTML = '<i class="bi bi-trash"></i>';
             elements.removeBtn.title = "Remove from list";
         }
+    }
+
+    if (REQUIRES_CONFIRM) {
+        const completedCount = Array.from(filesMap.values()).filter(entry => entry.status === 'completed').length;
+        if (completedCount > 0) {
+            await showReviewSection();
+        }
+    }
+}
+
+// Fetches the list of uploaded, but not yet submitted files from the server
+// and displays them for review before confirming the complete submission
+async function showReviewSection() {
+    const reviewSection = document.getElementById('reviewSection');
+    if (!reviewSection) return;
+
+    try {
+        const response = await fetch(PENDING_LIST_URL, {
+            method: "POST",
+            headers: {
+                id: FILE_REQUEST_ID,
+                apikey: API_KEY
+            }
+        });
+        if (!response.ok) {
+            throw await parseErrorResponse(response);
+        }
+        const pendingFiles = await response.json();
+        const list = document.getElementById('reviewFileList');
+        list.innerHTML = '';
+        for (const file of pendingFiles) {
+            const item = document.createElement('li');
+            item.className = 'list-group-item bg-dark text-light d-flex justify-content-between';
+            const name = document.createElement('span');
+            name.textContent = file.name;
+            const size = document.createElement('span');
+            size.className = 'opacity-75';
+            size.textContent = file.size;
+            item.append(name, size);
+            list.appendChild(item);
+        }
+        reviewSection.style.display = pendingFiles.length > 0 ? '' : 'none';
+    } catch (e) {
+        console.error("Unable to load pending files", e);
+    }
+}
+
+// Confirms the complete submission. All uploaded files are published atomically,
+// if any file fails validation, nothing is published
+async function confirmSubmission() {
+    const btn = document.getElementById('confirmbutton');
+    btn.disabled = true;
+    try {
+        const response = await fetch(PUBLISH_URL, {
+            method: "POST",
+            headers: {
+                id: FILE_REQUEST_ID,
+                apikey: API_KEY
+            }
+        });
+        if (!response.ok) {
+            throw await parseErrorResponse(response);
+        }
+        document.getElementById('reviewSection').style.display = 'none';
+        document.getElementById('uploadBox').style.display = 'none';
+        document.getElementById('uploadbutton').style.display = 'none';
+        document.querySelector('#allUploadedModal .modal-body').innerText =
+            'Your submission has been confirmed. All files have been submitted. You can close this page now.';
+        showModal("alluploaded");
+    } catch (err) {
+        document.getElementById('span-modal-error').innerText =
+            err.message || 'Unable to confirm the submission. Please try again.';
+        errorModal.show();
+        // The invalid files might have been discarded by the server, refresh the review list
+        await showReviewSection();
+    } finally {
+        btn.disabled = false;
     }
 }
 

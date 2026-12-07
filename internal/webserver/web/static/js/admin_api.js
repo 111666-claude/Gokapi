@@ -988,7 +988,7 @@ async function apiURequestDelete(id) {
 
 
 
-async function apiURequestSave(id, name, maxfiles, maxsize, expiry, notes) {
+async function apiURequestSave(id, name, maxfiles, maxsize, expiry, notes, requireconfirm) {
     const apiUrl = './api/uploadrequest/save';
     const reqPerm = 'PERM_MANAGE_FILE_REQUESTS';
 
@@ -1012,6 +1012,7 @@ async function apiURequestSave(id, name, maxfiles, maxsize, expiry, notes) {
             'maxfiles': maxfiles,
             'maxsize': maxsize,
             'notes': 'base64:' + Base64.encode(notes),
+            'requireconfirm': requireconfirm,
         },
     };
 

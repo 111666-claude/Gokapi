@@ -1785,6 +1785,17 @@
             "schema": {
               "type": "integer"
             }
+          },
+          {
+            "name": "requireconfirm",
+            "in": "header",
+            "description": "If true, uploaded files are only visible after the uploader confirms the complete submission. All files are then published atomically",
+            "required": false,
+            "style": "simple",
+            "explode": false,
+            "schema": {
+              "type": "boolean"
+            }
           }
         ],
         "responses": {
@@ -1851,6 +1862,147 @@
           },
           "404": {
             "description": "Upload request not found"
+          }
+        }
+      }
+    },
+    "/uploadrequest/pending/list": {
+      "post": {
+        "tags": [
+          "uploadrequest"
+        ],
+        "summary": "Lists all uploaded files that are waiting to be published",
+        "description": "Returns all files that have been uploaded to a file request with required confirmation, but have not been published yet. This allows the uploader to review the complete submission before confirming it with /uploadrequest/publish. Requires API key associated with the file request",
+        "operationId": "uploadrequestpendinglist",
+        "security": [
+          {
+            "apikey": [
+              "SPECIFIC_GUEST_API_KEY"
+            ]
+          }
+        ],
+        "parameters": [
+          {
+            "name": "id",
+            "in": "header",
+            "description": "The file request ID",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Operation successful",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "type": "object",
+                    "properties": {
+                      "id": {
+                        "type": "string",
+                        "description": "The internal ID of the file"
+                      },
+                      "name": {
+                        "type": "string",
+                        "description": "The filename"
+                      },
+                      "size": {
+                        "type": "string",
+                        "description": "Filesize in a human-readable format"
+                      },
+                      "sizebytes": {
+                        "type": "integer",
+                        "format": "int64",
+                        "description": "Filesize in bytes"
+                      },
+                      "uploaddate": {
+                        "type": "integer",
+                        "format": "int64",
+                        "description": "UTC timestamp of upload time"
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "The file request does not require a complete submission"
+          },
+          "401": {
+            "description": "Invalid API key provided for authentication or the file request has expired"
+          },
+          "404": {
+            "description": "File request not found"
+          }
+        }
+      }
+    },
+    "/uploadrequest/publish": {
+      "post": {
+        "tags": [
+          "uploadrequest"
+        ],
+        "summary": "Confirms a complete submission and publishes all pending files",
+        "description": "Atomically publishes all files that are waiting for publication: either all of them become visible to the request owner or none do. If any file fails validation, no file is published and the invalid files are discarded. Confirming concurrently is safe, only a single confirmation can succeed. Requires API key associated with the file request",
+        "operationId": "uploadrequestpublish",
+        "security": [
+          {
+            "apikey": [
+              "SPECIFIC_GUEST_API_KEY"
+            ]
+          }
+        ],
+        "parameters": [
+          {
+            "name": "id",
+            "in": "header",
+            "description": "The file request ID",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Operation successful",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "Result": {
+                      "type": "string",
+                      "example": "OK"
+                    },
+                    "Files": {
+                      "type": "array",
+                      "items": {
+                        "type": "string"
+                      },
+                      "description": "The names of the published files"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "A file failed validation or the file request does not require a complete submission"
+          },
+          "401": {
+            "description": "Invalid API key provided for authentication or the file request has expired"
+          },
+          "404": {
+            "description": "File request not found"
+          },
+          "409": {
+            "description": "No files are waiting to be published, e.g. because the submission has already been confirmed"
           }
         }
       }
@@ -2423,6 +2575,11 @@
             "type": "string",
             "description": "The public notes for the file request",
             "example": "Please make sure to upload revision 1 files"
+          },
+          "requiresconfirm": {
+            "type": "boolean",
+            "description": "If true, uploaded files are only visible after the uploader confirms the complete submission",
+            "example": false
           },
           "apikey": {
             "type": "string",

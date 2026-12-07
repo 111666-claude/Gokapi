@@ -208,6 +208,20 @@ var routes = []apiRoute{
 		RequestParser: &paramURequestDelete{},
 	},
 	{
+		Url:              "/uploadrequest/pending/list",
+		ApiPerm:          models.ApiPermNone,
+		IsFileRequestApi: true,
+		execution:        apiURequestPendingList,
+		RequestParser:    &paramURequestPendingList{},
+	},
+	{
+		Url:              "/uploadrequest/publish",
+		ApiPerm:          models.ApiPermNone,
+		IsFileRequestApi: true,
+		execution:        apiURequestPublish,
+		RequestParser:    &paramURequestPublish{},
+	},
+	{
 		Url:              "/uploadrequest/chunk/add",
 		ApiPerm:          models.ApiPermNone,
 		execution:        apiChunkUploadRequestAdd,
@@ -780,17 +794,19 @@ func (p *paramURequestDelete) ProcessParameter(_ *http.Request) error {
 }
 
 type paramURequestSave struct {
-	Id            string `header:"id"`
-	Name          string `header:"name" supportBase64:"true"`
-	Notes         string `header:"notes" supportBase64:"true"`
-	Expiry        int64  `header:"expiry"`
-	MaxFiles      int    `header:"maxfiles"`
-	MaxSizeMb     int    `header:"maxsize"`
-	IsNameSet     bool
-	IsExpirySet   bool
-	IsMaxFilesSet bool
-	IsMaxSizeSet  bool
-	IsNotesSet    bool
+	Id              string `header:"id"`
+	Name            string `header:"name" supportBase64:"true"`
+	Notes           string `header:"notes" supportBase64:"true"`
+	Expiry          int64  `header:"expiry"`
+	MaxFiles        int    `header:"maxfiles"`
+	MaxSizeMb       int    `header:"maxsize"`
+	RequiresConfirm bool   `header:"requireconfirm"`
+	IsNameSet       bool
+	IsExpirySet     bool
+	IsMaxFilesSet   bool
+	IsMaxSizeSet    bool
+	IsNotesSet      bool
+	IsConfirmSet    bool
 
 	foundHeaders map[string]bool
 }
@@ -811,6 +827,27 @@ func (p *paramURequestSave) ProcessParameter(_ *http.Request) error {
 	if p.foundHeaders["notes"] {
 		p.IsNotesSet = true
 	}
+	if p.foundHeaders["requireconfirm"] {
+		p.IsConfirmSet = true
+	}
+	return nil
+}
+
+type paramURequestPendingList struct {
+	Id           string `header:"id" required:"true"`
+	foundHeaders map[string]bool
+}
+
+func (p *paramURequestPendingList) ProcessParameter(_ *http.Request) error {
+	return nil
+}
+
+type paramURequestPublish struct {
+	Id           string `header:"id" required:"true"`
+	foundHeaders map[string]bool
+}
+
+func (p *paramURequestPublish) ProcessParameter(_ *http.Request) error {
 	return nil
 }
 

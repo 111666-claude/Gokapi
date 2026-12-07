@@ -9,15 +9,16 @@ import (
 )
 
 type schemaFileRequests struct {
-	Id       string
-	Name     string
-	UserId   int
-	Expiry   int64
-	MaxFiles int
-	MaxSize  int
-	Creation int64
-	ApiKey   string
-	Note     string
+	Id              string
+	Name            string
+	UserId          int
+	Expiry          int64
+	MaxFiles        int
+	MaxSize         int
+	Creation        int64
+	ApiKey          string
+	Note            string
+	RequiresConfirm int
 }
 
 // GetFileRequest returns the FileRequest or false if not found
@@ -28,7 +29,7 @@ func (p DatabaseProvider) GetFileRequest(id string) (models.FileRequest, bool) {
 	var rowResult schemaFileRequests
 	row := p.sqliteDb.QueryRow("SELECT * FROM UploadRequests WHERE Id = ?", id)
 	err := row.Scan(&rowResult.Id, &rowResult.Name, &rowResult.UserId, &rowResult.Expiry,
-		&rowResult.MaxFiles, &rowResult.MaxSize, &rowResult.Creation, &rowResult.ApiKey, &rowResult.Note)
+		&rowResult.MaxFiles, &rowResult.MaxSize, &rowResult.Creation, &rowResult.ApiKey, &rowResult.Note, &rowResult.RequiresConfirm)
 	if err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			return models.FileRequest{}, false
@@ -37,15 +38,16 @@ func (p DatabaseProvider) GetFileRequest(id string) (models.FileRequest, bool) {
 		return models.FileRequest{}, false
 	}
 	result := models.FileRequest{
-		Id:           rowResult.Id,
-		Name:         rowResult.Name,
-		UserId:       rowResult.UserId,
-		MaxFiles:     rowResult.MaxFiles,
-		MaxSize:      rowResult.MaxSize,
-		Expiry:       rowResult.Expiry,
-		CreationDate: rowResult.Creation,
-		ApiKey:       rowResult.ApiKey,
-		Notes:        rowResult.Note,
+		Id:              rowResult.Id,
+		Name:            rowResult.Name,
+		UserId:          rowResult.UserId,
+		MaxFiles:        rowResult.MaxFiles,
+		MaxSize:         rowResult.MaxSize,
+		Expiry:          rowResult.Expiry,
+		CreationDate:    rowResult.Creation,
+		ApiKey:          rowResult.ApiKey,
+		Notes:           rowResult.Note,
+		RequiresConfirm: rowResult.RequiresConfirm == 1,
 	}
 	return result, true
 }
@@ -59,18 +61,19 @@ func (p DatabaseProvider) GetAllFileRequests() []models.FileRequest {
 	for rows.Next() {
 		rowData := schemaFileRequests{}
 		err = rows.Scan(&rowData.Id, &rowData.Name, &rowData.UserId, &rowData.Expiry, &rowData.MaxFiles,
-			&rowData.MaxSize, &rowData.Creation, &rowData.ApiKey, &rowData.Note)
+			&rowData.MaxSize, &rowData.Creation, &rowData.ApiKey, &rowData.Note, &rowData.RequiresConfirm)
 		helper.Check(err)
 		result = append(result, models.FileRequest{
-			Id:           rowData.Id,
-			Name:         rowData.Name,
-			UserId:       rowData.UserId,
-			MaxFiles:     rowData.MaxFiles,
-			MaxSize:      rowData.MaxSize,
-			Expiry:       rowData.Expiry,
-			CreationDate: rowData.Creation,
-			ApiKey:       rowData.ApiKey,
-			Notes:        rowData.Note,
+			Id:              rowData.Id,
+			Name:            rowData.Name,
+			UserId:          rowData.UserId,
+			MaxFiles:        rowData.MaxFiles,
+			MaxSize:         rowData.MaxSize,
+			Expiry:          rowData.Expiry,
+			CreationDate:    rowData.Creation,
+			ApiKey:          rowData.ApiKey,
+			Notes:           rowData.Note,
+			RequiresConfirm: rowData.RequiresConfirm == 1,
 		})
 	}
 	return result
@@ -89,11 +92,14 @@ func (p DatabaseProvider) SaveFileRequest(request models.FileRequest) {
 		ApiKey:   request.ApiKey,
 		Note:     request.Notes,
 	}
+	if request.RequiresConfirm {
+		newData.RequiresConfirm = 1
+	}
 
 	_, err := p.sqliteDb.Exec(`INSERT OR REPLACE INTO UploadRequests
-   				 (id, name, userid, expiry, maxFiles, maxSize, creation, apiKey, note) 
-         			 VALUES  (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-		newData.Id, newData.Name, newData.UserId, newData.Expiry, newData.MaxFiles, newData.MaxSize, newData.Creation, newData.ApiKey, newData.Note)
+   				 (id, name, userid, expiry, maxFiles, maxSize, creation, apiKey, note, RequiresConfirm) 
+         			 VALUES  (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		newData.Id, newData.Name, newData.UserId, newData.Expiry, newData.MaxFiles, newData.MaxSize, newData.Creation, newData.ApiKey, newData.Note, newData.RequiresConfirm)
 	helper.Check(err)
 }
 

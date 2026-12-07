@@ -57,7 +57,7 @@
                                 
                                 <button id="copy-{{ .Id }}" type="button" data-clipboard-text="{{ $.ServerUrl }}publicUpload?id={{ .Id }}&key={{ .ApiKey }}" class="copyurl btn btn-outline-light btn-sm" onclick="showToast(1000);" title="Copy URL"><i class="bi bi-copy"></i></button>
                                 
-		                        <button id="edit-{{ .Id }}" type="button" title="Edit request" class="btn btn-outline-light btn-sm" onclick="editFileRequest('{{ .Id }}', '{{ .Name }}', {{ .MaxFiles }}, {{ .MaxSize }}, {{ .Expiry }}, '{{ .Notes }}')">
+		                        <button id="edit-{{ .Id }}" type="button" title="Edit request" class="btn btn-outline-light btn-sm" onclick="editFileRequest('{{ .Id }}', '{{ .Name }}', {{ .MaxFiles }}, {{ .MaxSize }}, {{ .Expiry }}, '{{ .Notes }}', {{ .RequiresConfirm }})">
 		                        	<i class="bi bi-pencil"></i></button>
                                 
                                 
@@ -217,6 +217,14 @@
 		</div>
 		  <span class="input-group-text modal-samesize-input-filerequest" id="mdNotes">Notes</span>
 		  <input type="text" id="mNotes" class="form-control" placeholder="Notes about the request" aria-label="Notes" aria-describedby="mdNotes">
+		</div>
+
+		<div class="input-group mb-3">
+		  <div class="input-group-text">
+      			<input type="checkbox" id="mc_requireconfirm" aria-label="Require complete submission" title="Require complete submission">
+   		 </div>
+		  <span class="input-group-text modal-samesize-input-filerequest" id="mRequireConfirm">Complete submission</span>
+		  <span class="form-control text-muted" aria-describedby="mRequireConfirm">Files are only visible after the uploader confirms the submission</span>
 		</div>
 	      </div>
 	      <input type="hidden" id="freqId" value="" />
