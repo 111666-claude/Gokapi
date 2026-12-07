@@ -866,6 +866,68 @@ func apiReplaceFile(w http.ResponseWriter, r requestParser, user models.User, ap
 	outputFileApiInfo(w, modifiedFile)
 }
 
+func apiListFileVersions(w http.ResponseWriter, r requestParser, user models.User, _ models.ApiKey) {
+	request, ok := r.(*paramFilesVersions)
+	if !ok {
+		panic("invalid parameter passed")
+	}
+	file, ok := storage.GetFile(request.Id)
+	if !ok {
+		sendError(w, http.StatusNotFound, errorcodes.NotFound, "Invalid id provided.")
+		return
+	}
+	if file.UserId != user.Id && !user.HasPermission(models.UserPermListOtherUploads) {
+		sendError(w, http.StatusUnauthorized, errorcodes.NoPermission, "No permission to view this file")
+		return
+	}
+	versions, exists := storage.GetFileVersions(request.Id)
+	if !exists {
+		sendError(w, http.StatusNotFound, errorcodes.NotFound, "Invalid id provided.")
+		return
+	}
+	result, err := json.Marshal(versions)
+	if err != nil {
+		sendError(w, http.StatusInternalServerError, errorcodes.InternalServer, err.Error())
+		return
+	}
+	_, _ = w.Write(result)
+}
+
+func apiRestoreFileVersion(w http.ResponseWriter, r requestParser, user models.User, _ models.ApiKey) {
+	request, ok := r.(*paramFilesRestoreVersion)
+	if !ok {
+		panic("invalid parameter passed")
+	}
+	fileOriginal, ok := storage.GetFile(request.Id)
+	if !ok {
+		sendError(w, http.StatusNotFound, errorcodes.NotFound, "Invalid id provided.")
+		return
+	}
+	if fileOriginal.UserId != user.Id && !user.HasPermission(models.UserPermReplaceOtherUploads) {
+		sendError(w, http.StatusUnauthorized, errorcodes.NoPermission, "No permission to restore this file")
+		return
+	}
+	if fileOriginal.IsFileRequest() {
+		sendError(w, http.StatusBadRequest, errorcodes.UnsupportedFile, "Cannot restore a file request upload")
+		return
+	}
+
+	modifiedFile, err := storage.RestoreFileVersion(request.Id, request.Version)
+	if err != nil {
+		switch {
+		case errors.Is(err, storage.ErrorNoVersions), errors.Is(err, storage.ErrorVersionNotFound):
+			sendError(w, http.StatusBadRequest, errorcodes.InvalidUserInput, err.Error())
+		case errors.Is(err, storage.ErrorFileNotFound):
+			sendError(w, http.StatusNotFound, errorcodes.NotFound, "A file with such an ID could not be found")
+		default:
+			sendError(w, http.StatusBadRequest, errorcodes.InvalidUserInput, err.Error())
+		}
+		return
+	}
+	logging.LogRestoreVersion(fileOriginal, request.Version, user)
+	outputFileApiInfo(w, modifiedFile)
+}
+
 func outputFileApiInfo(w http.ResponseWriter, file models.File) {
 	config := configuration.Get()
 	publicOutput, err := file.ToFileApiOutput(config.ServerUrl, config.IncludeFilename)

@@ -31,7 +31,88 @@ type File struct {
 	Encryption              EncryptionInfo `json:"Encryption" redis:"-"`                          // If the file is encrypted, this stores all info for decrypting
 	UnlimitedDownloads      bool           `json:"UnlimitedDownloads" redis:"UnlimitedDownloads"` // True if the uploader did not limit the downloads
 	UnlimitedTime           bool           `json:"UnlimitedTime" redis:"UnlimitedTime"`           // True if the uploader did not limit the time
+	Versions                []FileVersion  `json:"Versions" redis:"-"`                            // Previous content versions, oldest first. The current content is always stored in the fields above
+	InternalRedisVersions   []byte         `redis:"VersionsRedis"`                                // This field is an internal field, used to store the Versions in a Redis Hashmap
 	InternalRedisEncryption []byte         `redis:"EncryptionRedis"`                              // This field is an internal field, used to store the EncryptionInfo in a Redis Hashmap
+}
+
+// FileVersion contains a snapshot of the content-specific fields of a File as they were
+// before a replacement or a restore. The file Id, password, expiry and download counters
+// are not part of a version and remain continuous across the whole version history.
+type FileVersion struct {
+	Name        string         `json:"Name"`        // The filename of this version
+	Size        string         `json:"Size"`        // Filesize in a human-readable format
+	SHA1        string         `json:"SHA1"`        // The hash of the stored content, used as the object key
+	HotlinkId   string         `json:"HotlinkId"`   // Hotlink ID of this version, if it was a hotlinkable file
+	ContentType string         `json:"ContentType"` // The MIME type of this version
+	AwsBucket   string         `json:"AwsBucket"`   // If stored in the cloud, the bucket that was used
+	SizeBytes   int64          `json:"SizeBytes"`   // Filesize in bytes
+	UploadDate  int64          `json:"UploadDate"`  // UTC timestamp when this version became the current version
+	Encryption  EncryptionInfo `json:"Encryption"`  // Encryption info required to decrypt the stored object
+}
+
+// VersionInfo is the publicly displayed information about a stored version.
+// It does not contain encryption material or internal object identifiers.
+type VersionInfo struct {
+	Version     int    `json:"Version"`     // 1-based number of the version, as it appeared in the version history
+	Name        string `json:"Name"`        // The filename of this version
+	Size        string `json:"Size"`        // Filesize in a human-readable format
+	ContentType string `json:"ContentType"` // The MIME type of this version
+	SizeBytes   int64  `json:"SizeBytes"`   // Filesize in bytes
+	UploadDate  int64  `json:"UploadDate"`  // UTC timestamp when this version became the current version
+}
+
+// SnapshotContentFields returns the content-specific fields of the file as a FileVersion.
+func (f *File) SnapshotContentFields() FileVersion {
+	return FileVersion{
+		Name:        f.Name,
+		Size:        f.Size,
+		SHA1:        f.SHA1,
+		HotlinkId:   f.HotlinkId,
+		ContentType: f.ContentType,
+		AwsBucket:   f.AwsBucket,
+		SizeBytes:   f.SizeBytes,
+		UploadDate:  f.UploadDate,
+		Encryption:  f.Encryption,
+	}
+}
+
+// ApplyVersion overwrites the content-specific fields with the ones from the given version.
+// Id, password, expiry and download counters are intentionally left untouched.
+func (f *File) ApplyVersion(version FileVersion) {
+	f.Name = version.Name
+	f.Size = version.Size
+	f.SHA1 = version.SHA1
+	f.HotlinkId = version.HotlinkId
+	f.ContentType = version.ContentType
+	f.AwsBucket = version.AwsBucket
+	f.SizeBytes = version.SizeBytes
+	f.Encryption = version.Encryption
+}
+
+// GetVersionInfo returns public information about the available versions, oldest first.
+// The currently available version is appended as the last entry.
+func (f *File) GetVersionInfo() []VersionInfo {
+	result := make([]VersionInfo, 0, len(f.Versions)+1)
+	for i, version := range f.Versions {
+		result = append(result, VersionInfo{
+			Version:     i + 1,
+			Name:        version.Name,
+			Size:        version.Size,
+			ContentType: version.ContentType,
+			SizeBytes:   version.SizeBytes,
+			UploadDate:  version.UploadDate,
+		})
+	}
+	result = append(result, VersionInfo{
+		Version:     len(f.Versions) + 1,
+		Name:        f.Name,
+		Size:        f.Size,
+		ContentType: f.ContentType,
+		SizeBytes:   f.SizeBytes,
+		UploadDate:  f.UploadDate,
+	})
+	return result
 }
 
 // FileApiOutput will be displayed for public outputs from the ID, hiding sensitive information

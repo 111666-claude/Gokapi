@@ -123,6 +123,18 @@ var routes = []apiRoute{
 		RequestParser: &paramFilesReplace{},
 	},
 	{
+		Url:           "/files/versions",
+		ApiPerm:       models.ApiPermView,
+		execution:     apiListFileVersions,
+		RequestParser: &paramFilesVersions{},
+	},
+	{
+		Url:           "/files/restoreVersion",
+		ApiPerm:       models.ApiPermReplace,
+		execution:     apiRestoreFileVersion,
+		RequestParser: &paramFilesRestoreVersion{},
+	},
+	{
 		Url:           "/files/restore",
 		ApiPerm:       models.ApiPermDelete,
 		execution:     apiRestoreFile,
@@ -447,6 +459,21 @@ type paramFilesReplace struct {
 }
 
 func (p *paramFilesReplace) ProcessParameter(_ *http.Request) error { return nil }
+
+type paramFilesVersions struct {
+	Id           string `header:"id" required:"true"`
+	foundHeaders map[string]bool
+}
+
+func (p *paramFilesVersions) ProcessParameter(_ *http.Request) error { return nil }
+
+type paramFilesRestoreVersion struct {
+	Id           string `header:"id" required:"true"`
+	Version      int    `header:"version" required:"true"`
+	foundHeaders map[string]bool
+}
+
+func (p *paramFilesRestoreVersion) ProcessParameter(_ *http.Request) error { return nil }
 
 type paramFilesDelete struct {
 	Id           string `header:"id" required:"true"`

@@ -45,6 +45,13 @@ Editing files
 
 By clicking on the edit button, you can change limits like the maximum download count or replace the file with the contents of a different uploaded file.
 
+Version history
+^^^^^^^^^^^^^^^^
+
+When a file's content is replaced and version history is enabled (see ``GOKAPI_MAX_FILE_VERSIONS``), Gokapi keeps the previous content as a version instead of discarding it. The public download link always points to the current version, while the password, expiry settings and download counters stay unchanged across the whole history.
+
+Previous versions can be listed with the ``/files/versions`` API call and restored with ``/files/restoreVersion``. Restoring does not rewrite history: the current content is saved as a version first, so the restored content becomes the newest version. Set ``GOKAPI_MAX_FILE_VERSIONS`` to ``0`` to disable version history.
+
 File deletion
 ---------------
 

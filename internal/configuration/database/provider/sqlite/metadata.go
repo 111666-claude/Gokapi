@@ -30,6 +30,7 @@ type schemaMetaData struct {
 	UploadDate         int64
 	PendingDeletion    int64
 	UploadRequestId    string
+	Versions           []byte
 }
 
 func (rowData schemaMetaData) ToFileModel() (models.File, error) {
@@ -58,7 +59,18 @@ func (rowData schemaMetaData) ToFileModel() (models.File, error) {
 	buf := bytes.NewBuffer(rowData.Encryption)
 	dec := gob.NewDecoder(buf)
 	err := dec.Decode(&result.Encryption)
-	return result, err
+	if err != nil {
+		return models.File{}, err
+	}
+	if len(rowData.Versions) > 0 {
+		versionBuf := bytes.NewBuffer(rowData.Versions)
+		versionDec := gob.NewDecoder(versionBuf)
+		err = versionDec.Decode(&result.Versions)
+		if err != nil {
+			return models.File{}, err
+		}
+	}
+	return result, nil
 }
 
 // GetAllMetadata returns a map of all available files
@@ -72,7 +84,7 @@ func (p DatabaseProvider) GetAllMetadata() map[string]models.File {
 		err = rows.Scan(&rowData.Id, &rowData.Name, &rowData.Size, &rowData.SHA1, &rowData.ExpireAt, &rowData.SizeBytes,
 			&rowData.DownloadsRemaining, &rowData.DownloadCount, &rowData.PasswordHash, &rowData.HotlinkId, &rowData.ContentType,
 			&rowData.AwsBucket, &rowData.Encryption, &rowData.UnlimitedDownloads, &rowData.UnlimitedTime, &rowData.UserId,
-			&rowData.UploadDate, &rowData.PendingDeletion, &rowData.UploadRequestId)
+			&rowData.UploadDate, &rowData.PendingDeletion, &rowData.UploadRequestId, &rowData.Versions)
 		helper.Check(err)
 		var metaData models.File
 		metaData, err = rowData.ToFileModel()
@@ -92,7 +104,7 @@ func (p DatabaseProvider) GetMetaDataById(id string) (models.File, bool) {
 		&rowData.DownloadsRemaining, &rowData.DownloadCount, &rowData.PasswordHash,
 		&rowData.HotlinkId, &rowData.ContentType, &rowData.AwsBucket, &rowData.Encryption,
 		&rowData.UnlimitedDownloads, &rowData.UnlimitedTime, &rowData.UserId, &rowData.UploadDate,
-		&rowData.PendingDeletion, &rowData.UploadRequestId)
+		&rowData.PendingDeletion, &rowData.UploadRequestId, &rowData.Versions)
 	if err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			return result, false
@@ -139,14 +151,20 @@ func (p DatabaseProvider) SaveMetaData(file models.File) {
 	helper.Check(err)
 	newData.Encryption = buf.Bytes()
 
-	_, err = p.sqliteDb.Exec(`INSERT OR REPLACE INTO FileMetaData (Id, Name, Size, SHA1, ExpireAt, SizeBytes, 
+	var versionBuf bytes.Buffer
+	versionEnc := gob.NewEncoder(&versionBuf)
+	err = versionEnc.Encode(file.Versions)
+	helper.Check(err)
+	newData.Versions = versionBuf.Bytes()
+
+	_, err = p.sqliteDb.Exec(`INSERT OR REPLACE INTO FileMetaData (Id, Name, Size, SHA1, ExpireAt, SizeBytes,
                                    DownloadsRemaining, DownloadCount, PasswordHash, HotlinkId, ContentType, AwsBucket, Encryption,
-                                   UnlimitedDownloads, UnlimitedTime, UserId, UploadDate, PendingDeletion, UploadRequestId)
-          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?,?)`,
+                                   UnlimitedDownloads, UnlimitedTime, UserId, UploadDate, PendingDeletion, UploadRequestId, Versions)
+          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		newData.Id, newData.Name, newData.Size, newData.SHA1, newData.ExpireAt, newData.SizeBytes,
 		newData.DownloadsRemaining, newData.DownloadCount, newData.PasswordHash, newData.HotlinkId, newData.ContentType,
 		newData.AwsBucket, newData.Encryption, newData.UnlimitedDownloads, newData.UnlimitedTime, newData.UserId, newData.UploadDate,
-		newData.PendingDeletion, newData.UploadRequestId)
+		newData.PendingDeletion, newData.UploadRequestId, newData.Versions)
 	helper.Check(err)
 }
 

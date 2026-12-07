@@ -62,6 +62,10 @@ type Environment struct {
 	MaxSizeGuestUploadMb int `env:"MAX_SIZE_GUESTUPLOAD" envDefault:"10240" onlyPositive:"true"`
 	// Set the number of chunks that are uploaded in parallel for a single file
 	MaxParallelUploads int `env:"MAX_PARALLEL_UPLOADS" envDefault:"3" onlyPositive:"true" persistent:"true"`
+	// Sets the maximum number of previous content versions kept per file after a replacement.
+	// Set to 0 to disable version history. Restoring a version does not rewrite history but
+	// appends a new version instead.
+	MaxFileVersions int `env:"MAX_FILE_VERSIONS" envDefault:"3" persistent:"true"`
 	// Sets the minimum free space on the disk in MB for accepting an upload
 	MinFreeSpaceMB int `env:"MIN_FREE_SPACE" envDefault:"400" onlyPositive:"true"`
 	// Sets the minimum password length
@@ -247,8 +251,19 @@ func parseFlags(result Environment) Environment {
 	if result.MinLengthPassword < 6 {
 		result.MinLengthPassword = 6
 	}
+	if result.MaxFileVersions < 0 {
+		result.MaxFileVersions = 0
+	}
+	if result.MaxFileVersions > maxFileVersionsHardLimit {
+		fmt.Printf("GOKAPI_MAX_FILE_VERSIONS cannot exceed %d, limiting value\n", maxFileVersionsHardLimit)
+		result.MaxFileVersions = maxFileVersionsHardLimit
+	}
 	return result
 }
+
+// maxFileVersionsHardLimit is the upper bound for the number of stored versions per file,
+// regardless of the GOKAPI_MAX_FILE_VERSIONS setting
+const maxFileVersionsHardLimit = 100
 
 // IsAwsProvided returns true if all required env variables have been set for using AWS S3 / Backblaze
 func (e *Environment) IsAwsProvided() bool {

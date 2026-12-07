@@ -44,23 +44,41 @@ func marshalEncryptionInfo(f models.File) (models.File, error) {
 		return f, err
 	}
 	f.InternalRedisEncryption = encInfo.Bytes()
+	var versionInfo bytes.Buffer
+	versionEnc := gob.NewEncoder(&versionInfo)
+	err = versionEnc.Encode(f.Versions)
+	if err != nil {
+		return f, err
+	}
+	f.InternalRedisVersions = versionInfo.Bytes()
 	return f, nil
 }
 
 func unmarshalEncryptionInfo(f models.File) (models.File, error) {
 	if f.InternalRedisEncryption == nil {
 		f.Encryption = models.EncryptionInfo{}
-		return f, nil
+	} else {
+		var result models.EncryptionInfo
+		buf := bytes.NewBuffer(f.InternalRedisEncryption)
+		dec := gob.NewDecoder(buf)
+		err := dec.Decode(&result)
+		if err != nil {
+			return f, err
+		}
+		f.Encryption = result
 	}
-	var result models.EncryptionInfo
-	buf := bytes.NewBuffer(f.InternalRedisEncryption)
-	dec := gob.NewDecoder(buf)
-	err := dec.Decode(&result)
-	if err != nil {
-		return f, err
-	}
-	f.Encryption = result
 	f.InternalRedisEncryption = nil
+	if f.InternalRedisVersions != nil {
+		var versions []models.FileVersion
+		buf := bytes.NewBuffer(f.InternalRedisVersions)
+		dec := gob.NewDecoder(buf)
+		err := dec.Decode(&versions)
+		if err != nil {
+			return f, err
+		}
+		f.Versions = versions
+	}
+	f.InternalRedisVersions = nil
 	return f, nil
 }
 

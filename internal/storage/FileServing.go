@@ -51,6 +51,12 @@ var ErrorReplaceE2EFile = errors.New("end-to-end encrypted files cannot be repla
 // ErrorFileNotFound is raised when an invalid ID is passed or the file has expired
 var ErrorFileNotFound = errors.New("file not found")
 
+// ErrorNoVersions is raised when a restore is requested for a file that has no previous versions
+var ErrorNoVersions = errors.New("no previous versions available")
+
+// ErrorVersionNotFound is raised when a restore is requested with a version number that does not exist
+var ErrorVersionNotFound = errors.New("version not found")
+
 // ErrorInvalidPresign is raised when an invalid presign key has been passed or it has expired
 var ErrorInvalidPresign = errors.New("invalid presign")
 
@@ -370,8 +376,14 @@ const (
 
 // ReplaceFile replaces the file content of fileId with the content of newFileContentId
 // If delete is true, the NEW file will be deleted.
-// Replacing e2e encrypted files is NOT possible
+// Replacing e2e encrypted files is NOT possible.
+// If version history is enabled, the previous content is kept as a version before the
+// replacement is written. The whole operation is serialized per file, so concurrent
+// downloads never observe a partially replaced file.
 func ReplaceFile(fileId, newFileContentId string, delete bool) (models.File, error) {
+	apimutex.Lock(apimutex.TypeMetaData, fileId)
+	defer apimutex.Unlock(apimutex.TypeMetaData, fileId)
+
 	file, ok := GetFile(fileId)
 	if !ok {
 		return models.File{}, ErrorFileNotFound
@@ -384,6 +396,8 @@ func ReplaceFile(fileId, newFileContentId string, delete bool) (models.File, err
 		return models.File{}, ErrorReplaceE2EFile
 	}
 
+	addVersion(&file, file.SnapshotContentFields())
+
 	file.Name = newFileContent.Name
 	file.Size = newFileContent.Size
 	file.SHA1 = newFileContent.SHA1
@@ -391,11 +405,87 @@ func ReplaceFile(fileId, newFileContentId string, delete bool) (models.File, err
 	file.AwsBucket = newFileContent.AwsBucket
 	file.SizeBytes = newFileContent.SizeBytes
 	file.Encryption = newFileContent.Encryption
+	file.UploadDate = time.Now().Unix()
 	database.SaveMetaData(file)
 	if delete {
 		DeleteFile(newFileContent.Id, true)
 	}
 	return file, nil
+}
+
+// addVersion appends a previous content version and enforces the configured limit.
+// A version that gets evicted is only removed from the version chain; the cleanup
+// process decides later if the underlying object can be deleted. The current content
+// is never passed here and therefore can never be evicted.
+func addVersion(file *models.File, version models.FileVersion) {
+	maxVersions := configuration.Get().MaxFileVersions
+	if maxVersions <= 0 {
+		return
+	}
+	file.Versions = append(file.Versions, version)
+	if len(file.Versions) > maxVersions {
+		file.Versions = file.Versions[len(file.Versions)-maxVersions:]
+	}
+}
+
+// GetFileVersions returns the available versions of a file. The last entry is always
+// the currently available version. Returns false if the file does not exist.
+func GetFileVersions(fileId string) ([]models.VersionInfo, bool) {
+	file, ok := database.GetMetaDataById(fileId)
+	if !ok {
+		return nil, false
+	}
+	return file.GetVersionInfo(), true
+}
+
+// RestoreFileVersion restores a previously stored version as a new current version.
+// History is never rewritten: the current content is stored as a version first, then
+// the requested version becomes current. The file Id, password, expiry and download
+// counters stay unchanged. versionNumber is 1-based, matching GetFileVersions output.
+// The operation is serialized per file, so concurrent downloads only see complete versions.
+func RestoreFileVersion(fileId string, versionNumber int) (models.File, error) {
+	apimutex.Lock(apimutex.TypeMetaData, fileId)
+	defer apimutex.Unlock(apimutex.TypeMetaData, fileId)
+
+	file, ok := GetFile(fileId)
+	if !ok {
+		return models.File{}, ErrorFileNotFound
+	}
+	if len(file.Versions) == 0 {
+		return models.File{}, ErrorNoVersions
+	}
+	if versionNumber < 1 || versionNumber > len(file.Versions) {
+		return models.File{}, ErrorVersionNotFound
+	}
+	requestedVersion := file.Versions[versionNumber-1]
+	if !FileExists(models.File{AwsBucket: requestedVersion.AwsBucket, SHA1: requestedVersion.SHA1}, configuration.Get().DataDir) {
+		return models.File{}, ErrorFileNotFound
+	}
+
+	addVersion(&file, file.SnapshotContentFields())
+	file.ApplyVersion(requestedVersion)
+	file.UploadDate = time.Now().Unix()
+	database.SaveMetaData(file)
+	return file, nil
+}
+
+// isContentReferenced returns true if the object identified by sha1 is referenced by
+// the current content or by any stored version of another file.
+func isContentReferenced(sha1 string, excludedFileId string) bool {
+	for _, other := range database.GetAllMetadata() {
+		if other.Id == excludedFileId {
+			continue
+		}
+		if other.SHA1 == sha1 {
+			return true
+		}
+		for _, version := range other.Versions {
+			if version.SHA1 == sha1 {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 func isChangeRequested(parametersToChange, parameter int) bool {
@@ -824,7 +914,7 @@ func CleanUp(periodic bool) {
 		if !fileExists || isExpiredFileWithoutDownload(element, timeNow) || isPendingToBeDeleted(element, timeNow) {
 			deleteFile := true
 			for _, secondLoopElement := range database.GetAllMetadata() {
-				if (element.Id != secondLoopElement.Id) && (element.SHA1 == secondLoopElement.SHA1) {
+				if element.Id != secondLoopElement.Id && element.SHA1 == secondLoopElement.SHA1 {
 					deleteFile = false
 					break
 				}
@@ -832,11 +922,37 @@ func CleanUp(periodic bool) {
 			if deleteFile && fileExists {
 				deleteSource(element, configuration.Get().DataDir)
 			}
+			// Objects kept alive only by historical versions are deleted once no version references them
+			for _, version := range element.Versions {
+				if !isContentReferenced(version.SHA1, element.Id) {
+					deleteSource(models.File{AwsBucket: version.AwsBucket, SHA1: version.SHA1}, configuration.Get().DataDir)
+				}
+			}
 			if element.HotlinkId != "" {
 				database.DeleteHotlink(element.HotlinkId)
 			}
+			for _, version := range element.Versions {
+				if version.HotlinkId != "" {
+					database.DeleteHotlink(version.HotlinkId)
+				}
+			}
 			database.DeleteMetaData(key)
 			wasItemDeleted = true
+		} else {
+			// Defensive cleanup: remove references to objects that are missing from the storage,
+			// otherwise a missing object would block cleanup forever
+			keptVersions := element.Versions[:0]
+			for _, version := range element.Versions {
+				if FileExists(models.File{AwsBucket: version.AwsBucket, SHA1: version.SHA1}, configuration.Get().DataDir) {
+					keptVersions = append(keptVersions, version)
+				} else if version.HotlinkId != "" {
+					database.DeleteHotlink(version.HotlinkId)
+				}
+			}
+			if len(keptVersions) != len(element.Versions) {
+				element.Versions = keptVersions
+				database.SaveMetaData(element)
+			}
 		}
 	}
 	if wasItemDeleted {

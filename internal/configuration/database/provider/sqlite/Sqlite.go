@@ -22,7 +22,7 @@ type DatabaseProvider struct {
 }
 
 // DatabaseSchemeVersion contains the version number to be expected from the current database. If lower, an upgrade will be performed
-const DatabaseSchemeVersion = 15
+const DatabaseSchemeVersion = 16
 
 // New returns an instance
 func New(dbConfig models.DbConnection) (DatabaseProvider, error) {
@@ -128,6 +128,11 @@ func (p DatabaseProvider) Upgrade(currentDbVersion int) {
 				}
 			}
 		}
+	}
+	// version history
+	if currentDbVersion < 16 {
+		err := p.rawSqlite(`ALTER TABLE FileMetaData ADD COLUMN "Versions" BLOB NOT NULL DEFAULT '';`)
+		helper.Check(err)
 	}
 }
 
@@ -240,6 +245,7 @@ func (p DatabaseProvider) createNewDatabase() error {
 			"UploadDate"	INTEGER NOT NULL,
 			"PendingDeletion"	INTEGER NOT NULL,
 			"UploadRequestId"	TEXT NOT NULL,
+			"Versions"	BLOB NOT NULL DEFAULT '',
 			PRIMARY KEY("Id")
 		);
 		CREATE TABLE "Hotlinks" (

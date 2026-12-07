@@ -427,6 +427,69 @@ func (p *paramFilesReplace) New() requestParser {
 	return &paramFilesReplace{}
 }
 
+// ParseRequest reads r and saves the passed header values in the paramFilesVersions struct
+// In the end, ProcessParameter() is called
+func (p *paramFilesVersions) ParseRequest(r *http.Request) error {
+	var err error
+	var exists bool
+	p.foundHeaders = make(map[string]bool)
+
+	// RequestParser header value "id", required: true
+	exists, err = checkHeaderExists(r, "id", true, true)
+	if err != nil {
+		return err
+	}
+	p.foundHeaders["id"] = exists
+	if exists {
+		p.Id = r.Header.Get("id")
+	}
+
+	return p.ProcessParameter(r)
+}
+
+// New returns a new instance of paramFilesVersions struct
+func (p *paramFilesVersions) New() requestParser {
+	return &paramFilesVersions{}
+}
+
+// ParseRequest reads r and saves the passed header values in the paramFilesRestoreVersion struct
+// In the end, ProcessParameter() is called
+func (p *paramFilesRestoreVersion) ParseRequest(r *http.Request) error {
+	var err error
+	var exists bool
+	p.foundHeaders = make(map[string]bool)
+
+	// RequestParser header value "id", required: true
+	exists, err = checkHeaderExists(r, "id", true, true)
+	if err != nil {
+		return err
+	}
+	p.foundHeaders["id"] = exists
+	if exists {
+		p.Id = r.Header.Get("id")
+	}
+
+	// RequestParser header value "version", required: true
+	exists, err = checkHeaderExists(r, "version", true, false)
+	if err != nil {
+		return err
+	}
+	p.foundHeaders["version"] = exists
+	if exists {
+		p.Version, err = parseHeaderInt(r, "version")
+		if err != nil {
+			return fmt.Errorf("invalid value in header version supplied")
+		}
+	}
+
+	return p.ProcessParameter(r)
+}
+
+// New returns a new instance of paramFilesRestoreVersion struct
+func (p *paramFilesRestoreVersion) New() requestParser {
+	return &paramFilesRestoreVersion{}
+}
+
 // ParseRequest reads r and saves the passed header values in the paramFilesDelete struct
 // In the end, ProcessParameter() is called
 func (p *paramFilesDelete) ParseRequest(r *http.Request) error {

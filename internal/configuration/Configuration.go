@@ -89,6 +89,9 @@ func Load() {
 	if serverSettings.MaxParallelUploads == 0 {
 		serverSettings.MaxParallelUploads = 4
 	}
+	if serverSettings.MaxFileVersions == 0 && parsedEnvironment.MaxFileVersions > 0 {
+		serverSettings.MaxFileVersions = parsedEnvironment.MaxFileVersions
+	}
 	if serverSettings.ChunkSize == 0 {
 		serverSettings.ChunkSize = 45
 	}

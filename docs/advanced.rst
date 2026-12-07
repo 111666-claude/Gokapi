@@ -116,6 +116,12 @@ Available environment variables
 |                                     |                                                                                                          |                 |                             |
 |                                     | Set to 0 to allow unlimited file count for all users                                                     |                 |                             |
 +-------------------------------------+----------------------------------------------------------------------------------------------------------+-----------------+-----------------------------+
+| GOKAPI_MAX_FILE_VERSIONS            | Sets the maximum number of previous content versions kept per file after a replacement.                  | Yes             | 3                           |
+|                                     |                                                                                                          |                 |                             |
+|                                     | Set to 0 to disable version history. Restoring a version does not rewrite history but                    |                 |                             |
+|                                     |                                                                                                          |                 |                             |
+|                                     | appends a new version instead.                                                                           |                 |                             |
++-------------------------------------+----------------------------------------------------------------------------------------------------------+-----------------+-----------------------------+
 | GOKAPI_MAX_MEMORY_UPLOAD            | Sets the amount of RAM in MB that can be allocated for an upload chunk or file                           | Yes             | 50                          |
 |                                     |                                                                                                          |                 |                             |
 |                                     | Any chunk or file with a size greater than that will be written to a temporary file                      |                 |                             |
@@ -566,6 +572,10 @@ If you have not completed the Gokapi setup yet, you can set all the values menti
 | to store in RAM during upload          |                             |                          |         |
 +----------------------------------------+-----------------------------+--------------------------+---------+
 | Parallel uploads per file              | GOKAPI_MAX_PARALLEL_UPLOADS | MaxParallelUploads       | 3       |
++----------------------------------------+-----------------------------+--------------------------+---------+
+| Maximum previous content versions kept | GOKAPI_MAX_FILE_VERSIONS    | MaxFileVersions          | 3       |
+|                                        |                             |                          |         |
+| per file after a replacement           |                             |                          |         |
 +----------------------------------------+-----------------------------+--------------------------+---------+
 
 

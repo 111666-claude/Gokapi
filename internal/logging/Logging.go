@@ -346,6 +346,12 @@ func LogRestore(file models.File, user models.User) {
 	createLogEntry(categoryEdit, fmt.Sprintf("%s, ID %s, restored by %s (user #%d)", file.Name, file.Id, user.Name, user.Id), false)
 }
 
+// LogRestoreVersion adds a log entry when a previous content version was restored. Non-Blocking
+func LogRestoreVersion(file models.File, versionNumber int, user models.User) {
+	createLogEntry(categoryEdit, fmt.Sprintf("%s, ID %s, had version %d restored as a new version by %s (user #%d)",
+		file.Name, file.Id, versionNumber, user.Name, user.Id), false)
+}
+
 // LogDeprecation adds a log entry to indicate that a deprecated feature is being used. Blocking
 func LogDeprecation(dep deprecation.Deprecation) {
 	createLogEntry(categoryWarning, "Deprecated feature: "+dep.Name, true)

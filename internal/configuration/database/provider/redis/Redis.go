@@ -21,7 +21,7 @@ type DatabaseProvider struct {
 }
 
 // DatabaseSchemeVersion contains the version number to be expected from the current database. If lower, an upgrade will be performed
-const DatabaseSchemeVersion = 8
+const DatabaseSchemeVersion = 9
 
 // New returns an instance
 func New(dbConfig models.DbConnection) (DatabaseProvider, error) {
@@ -175,6 +175,13 @@ func (p DatabaseProvider) Upgrade(currentDbVersion int) {
 					}
 				}
 			}
+		}
+	}
+	// version history: no data migration is required, the new VersionsRedis hash
+	// field is populated on the first SaveMetaData call of each file.
+	if currentDbVersion < 9 {
+		for _, file := range p.GetAllMetadata() {
+			p.SaveMetaData(file)
 		}
 	}
 }

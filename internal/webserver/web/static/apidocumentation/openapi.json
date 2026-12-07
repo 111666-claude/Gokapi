@@ -2156,6 +2156,113 @@
           }
         }
       }
+    },
+    "/files/versions": {
+      "get": {
+        "tags": [
+          "files"
+        ],
+        "summary": "Lists the stored content versions of an uploaded file",
+        "description": "Returns the version history of the file, oldest first. The last entry is always the currently available version. A version history is only created when content is replaced with /files/replace and the server is configured to keep versions (GOKAPI_MAX_FILE_VERSIONS, default 3). Requires API permission VIEW. To list a file that was not uploaded by the user, the user needs to have the user permission LIST.",
+        "operationId": "listfileversions",
+        "security": [
+          {
+            "apikey": [
+              "VIEW"
+            ]
+          }
+        ],
+        "parameters": [
+          {
+            "name": "id",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string"
+            },
+            "description": "ID of the file"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Operation successful",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/FileVersionInfo"
+                  }
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Invalid API key provided for authentication or API key does not have the required permission"
+          },
+          "404": {
+            "description": "Invalid ID provided or file has expired"
+          }
+        }
+      }
+    },
+    "/files/restoreVersion": {
+      "post": {
+        "tags": [
+          "files"
+        ],
+        "summary": "Restores a previous content version as a new version",
+        "description": "Restores the content of a previously stored version of the file. History is not rewritten: the current content is saved as a version first, so the restored content becomes the newest version. The public download link, password, expiry settings and download counters are unchanged and remain continuous. Only the content changes. Requires API permission REPLACE. To restore a version of a file that was not uploaded by the user, the user needs to have the user permission REPLACE_OTHERS.",
+        "operationId": "restorefileversion",
+        "security": [
+          {
+            "apikey": [
+              "REPLACE"
+            ]
+          }
+        ],
+        "parameters": [
+          {
+            "name": "id",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string"
+            },
+            "description": "ID of the file"
+          },
+          {
+            "name": "version",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "integer"
+            },
+            "description": "1-based version number as returned by /files/versions"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Operation successful",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/File"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "No version history available, invalid version number supplied or incorrect data type sent"
+          },
+          "401": {
+            "description": "Invalid API key provided for authentication or API key does not have the required permission"
+          },
+          "404": {
+            "description": "Invalid ID provided or file has expired"
+          }
+        }
+      }
     }
   },
   "components": {
@@ -2660,6 +2767,41 @@
           "offset": {
             "type": "integer",
             "description": "The chunk's offset starting at the beginning of the file"
+          }
+        }
+      },
+      "FileVersionInfo": {
+        "type": "object",
+        "properties": {
+          "Version": {
+            "type": "integer",
+            "description": "1-based number of the version, as it appeared in the version history",
+            "example": 1
+          },
+          "Name": {
+            "type": "string",
+            "description": "The filename of this version",
+            "example": "2.2.5-dev"
+          },
+          "Size": {
+            "type": "string",
+            "description": "Filesize in a human readable format",
+            "example": "395.4 kB"
+          },
+          "ContentType": {
+            "type": "string",
+            "description": "The MIME type of this version",
+            "example": "image/jpeg"
+          },
+          "SizeBytes": {
+            "type": "integer",
+            "description": "Filesize in bytes",
+            "example": 404871
+          },
+          "UploadDate": {
+            "type": "integer",
+            "description": "UTC timestamp when this version became the current version",
+            "example": 1708179000
           }
         }
       }
