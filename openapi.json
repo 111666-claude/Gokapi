@@ -1575,6 +1575,79 @@
         }
       }
     },
+    "/auth/filescope": {
+      "put": {
+        "tags": [
+          "auth"
+        ],
+        "summary": "Changes the file ID scope of the API key",
+        "description": "Adds or removes a single file ID from the optional file scope of the given API key. A scoped API key can only access files whose IDs are in its scope, intersected with the file ownership permissions of the key owner. If no scope is set, the key keeps the unrestricted legacy behaviour. System keys cannot be modified. Requires API permission API_MOD. To edit an API key not owned by the user, the user needs to have the user permission API",
+        "operationId": "modifyfilescope",
+        "security": [
+          {
+            "apikey": [
+              "API_MANAGE"
+            ]
+          }
+        ],
+        "parameters": [
+          {
+            "name": "targetKey",
+            "in": "header",
+            "description": "The API key to change the file scope of. Can be either the public ID or the actual API key",
+            "required": true,
+            "style": "simple",
+            "explode": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "fileId",
+            "in": "header",
+            "description": "The ID of the file to add to or remove from the key's scope. Granting requires the file to exist and be accessible to the key owner",
+            "required": true,
+            "style": "simple",
+            "explode": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "scopeModifier",
+            "in": "header",
+            "description": "If the file ID shall be added (GRANT) or removed (REVOKE) from the scope",
+            "required": true,
+            "style": "simple",
+            "explode": false,
+            "schema": {
+              "type": "string",
+              "enum": [
+                "GRANT",
+                "REVOKE"
+              ]
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Operation successful"
+          },
+          "400": {
+            "description": "Invalid parameter supplied"
+          },
+          "401": {
+            "description": "Invalid API key provided for authentication, API key does not have the required permission or the file is outside the key's scope / the owner's permissions"
+          },
+          "403": {
+            "description": "System keys cannot be modified"
+          },
+          "404": {
+            "description": "API key or file not found"
+          }
+        }
+      }
+    },
     "/auth/delete": {
       "delete": {
         "tags": [

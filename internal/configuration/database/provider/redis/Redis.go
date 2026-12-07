@@ -21,7 +21,7 @@ type DatabaseProvider struct {
 }
 
 // DatabaseSchemeVersion contains the version number to be expected from the current database. If lower, an upgrade will be performed
-const DatabaseSchemeVersion = 8
+const DatabaseSchemeVersion = 9
 
 // New returns an instance
 func New(dbConfig models.DbConnection) (DatabaseProvider, error) {
@@ -175,6 +175,14 @@ func (p DatabaseProvider) Upgrade(currentDbVersion int) {
 					}
 				}
 			}
+		}
+	}
+	// < next release: adds optional per-file scope to API keys. Redis hashes are
+	// schema-less, so old keys simply return without the AllowedFileIds field and
+	// parse as unscoped. Re-save all keys to persist the new empty field.
+	if currentDbVersion < 9 {
+		for _, apiKey := range p.GetAllApiKeys() {
+			p.SaveApiKey(apiKey)
 		}
 	}
 }

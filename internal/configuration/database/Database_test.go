@@ -98,6 +98,32 @@ func TestApiKeys(t *testing.T) {
 	}, "publicTest", true)
 }
 
+func TestApiKeyFileScope(t *testing.T) {
+	scopedKey := models.ApiKey{
+		Id:             "scopeTest",
+		PublicId:       "scopeTestPublic",
+		FriendlyName:   "Scoped Key",
+		Permissions:    models.ApiPermView | models.ApiPermDownload,
+		AllowedFileIds: []string{"fileA", "fileB", "fileC"},
+	}
+	runAllTypesNoOutput(t, func() { SaveApiKey(scopedKey) })
+	runAllTypesCompareTwoOutputs(t, func() (any, any) {
+		return GetApiKey("scopeTest")
+	}, scopedKey, true)
+	runAllTypesCompareOutput(t, func() any {
+		return GetAllApiKeys()["scopeTest"].AllowedFileIds
+	}, []string{"fileA", "fileB", "fileC"})
+
+	// Removing the scope must persist and read back as nil (legacy behaviour)
+	scopedKey.AllowedFileIds = nil
+	runAllTypesNoOutput(t, func() { SaveApiKey(scopedKey) })
+	runAllTypesCompareTwoOutputs(t, func() (any, any) {
+		key, ok := GetApiKey("scopeTest")
+		return key.AllowedFileIds, ok
+	}, []string(nil), true)
+	runAllTypesNoOutput(t, func() { DeleteApiKey("scopeTest") })
+}
+
 func TestE2E(t *testing.T) {
 	input := models.E2EInfoEncrypted{
 		Version:        1,

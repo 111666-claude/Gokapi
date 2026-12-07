@@ -66,7 +66,7 @@
                         <tbody id="apitable">
 {{ range .ApiKeys }}
                             <tr id="row-{{ .PublicId }}">
-                                <td id="friendlyname-{{ .PublicId }}" onClick="addFriendlyNameChange('{{ .PublicId }}')">{{ .FriendlyName }}</td>
+                                <td id="friendlyname-{{ .PublicId }}" onClick="addFriendlyNameChange('{{ .PublicId }}')">{{ .FriendlyName }}{{ if .IsFileScoped }} <span class="badge bg-info text-dark" title="Restricted to {{ len .AllowedFileIds }} file(s). Manage via the /auth/filescope API endpoint.">File-scoped</span>{{ end }}</td>
                                 <td><div class="font-monospace">{{ .GetRedactedId }}</div></td>
             			<td><span id="cell-lastused-{{ .PublicId }}"></span></td>
 				   <script>insertDateWithNegative({{ .LastUsed }}, "cell-lastused-{{ .PublicId }}");</script>

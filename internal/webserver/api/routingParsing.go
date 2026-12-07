@@ -633,6 +633,51 @@ func (p *paramAuthDelete) New() requestParser {
 	return &paramAuthDelete{}
 }
 
+// ParseRequest reads r and saves the passed header values in the paramAuthFileScope struct
+// In the end, ProcessParameter() is called
+func (p *paramAuthFileScope) ParseRequest(r *http.Request) error {
+	var err error
+	var exists bool
+	p.foundHeaders = make(map[string]bool)
+
+	// RequestParser header value "targetKey", required: true
+	exists, err = checkHeaderExists(r, "targetKey", true, true)
+	if err != nil {
+		return err
+	}
+	p.foundHeaders["targetKey"] = exists
+	if exists {
+		p.KeyId = r.Header.Get("targetKey")
+	}
+
+	// RequestParser header value "fileId", required: true
+	exists, err = checkHeaderExists(r, "fileId", true, true)
+	if err != nil {
+		return err
+	}
+	p.foundHeaders["fileId"] = exists
+	if exists {
+		p.FileId = r.Header.Get("fileId")
+	}
+
+	// RequestParser header value "scopeModifier", required: true
+	exists, err = checkHeaderExists(r, "scopeModifier", true, true)
+	if err != nil {
+		return err
+	}
+	p.foundHeaders["scopeModifier"] = exists
+	if exists {
+		p.scopeModifier = r.Header.Get("scopeModifier")
+	}
+
+	return p.ProcessParameter(r)
+}
+
+// New returns a new instance of paramAuthFileScope struct
+func (p *paramAuthFileScope) New() requestParser {
+	return &paramAuthFileScope{}
+}
+
 // ParseRequest reads r and saves the passed header values in the paramUserCreate struct
 // In the end, ProcessParameter() is called
 func (p *paramUserCreate) ParseRequest(r *http.Request) error {

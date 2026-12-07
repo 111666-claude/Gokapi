@@ -696,3 +696,60 @@ func TestRawSql(t *testing.T) {
 	defer test.ExpectPanic(t)
 	_ = dbInstance.rawSqlite("Select * from Sessions")
 }
+
+// TestUpgradeAddsApiKeyFileScope creates a database with the pre-v16 ApiKeys
+// schema (no AllowedFileIds column) and verifies that the upgrade adds the
+// column and that existing keys are read back as unscoped (legacy behaviour).
+func TestUpgradeAddsApiKeyFileScope(t *testing.T) {
+	oldDbPath := "./test/newfolder/gokapi_scope_upgrade.sqlite"
+	_ = os.Remove(oldDbPath)
+	instance, err := New(models.DbConnection{HostUrl: oldDbPath, Type: 0})
+	test.IsNil(t, err)
+	instance.Close()
+
+	// Reopen, store a legacy key first, then roll the table back to the v15
+	// schema by dropping the new column
+	instance, err = New(models.DbConnection{HostUrl: oldDbPath, Type: 0})
+	test.IsNil(t, err)
+	instance.SaveApiKey(models.ApiKey{
+		Id:           "legacyKey",
+		PublicId:     "legacyKeyPublic",
+		FriendlyName: "Legacy",
+		Permissions:  models.ApiPermView,
+		UserId:       5,
+	})
+	err = instance.rawSqlite(`ALTER TABLE ApiKeys DROP COLUMN "AllowedFileIds";`)
+	test.IsNil(t, err)
+	instance.SetDbVersion(15)
+	instance.Close()
+
+	// Upgrade from v15 to the current schema
+	instance, err = New(models.DbConnection{HostUrl: oldDbPath, Type: 0})
+	test.IsNil(t, err)
+	test.IsEqualInt(t, instance.GetDbVersion(), 15)
+	instance.Upgrade(15)
+	instance.SetDbVersion(DatabaseSchemeVersion)
+	test.IsEqualInt(t, instance.GetSchemaVersion(), DatabaseSchemeVersion)
+
+	// The legacy key survives and is unscoped, preserving the old behaviour
+	key, ok := instance.GetApiKey("legacyKey")
+	test.IsEqualBool(t, ok, true)
+	test.IsEqualBool(t, key.IsFileScoped(), false)
+	test.IsEqualBool(t, key.IsAllowedFile("anyFile"), true)
+
+	// A scoped key can be stored and read back after the migration
+	instance.SaveApiKey(models.ApiKey{
+		Id:             "scopedKey",
+		PublicId:       "scopedKeyPublic",
+		FriendlyName:   "Scoped",
+		Permissions:    models.ApiPermView,
+		UserId:         5,
+		AllowedFileIds: []string{"file1", "file2"},
+	})
+	scoped, ok := instance.GetApiKey("scopedKey")
+	test.IsEqualBool(t, ok, true)
+	test.IsEqualBool(t, scoped.IsFileScoped(), true)
+	test.IsEqual(t, scoped.AllowedFileIds, []string{"file1", "file2"})
+	instance.Close()
+	_ = os.Remove(oldDbPath)
+}

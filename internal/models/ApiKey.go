@@ -45,6 +45,11 @@ type ApiKey struct {
 	IsSystemKey     bool          `json:"IsSystemKey" redis:"IsSystemKey"`
 	UserId          int           `json:"UserId" redis:"UserId"`
 	UploadRequestId string        `json:"UploadRequestId" redis:"UploadRequestId"`
+	// AllowedFileIds optionally restricts the key to a specific set of file IDs.
+	// If empty, the key is not scoped and keeps the behaviour of older keys.
+	// All file-specific access is calculated as the intersection of this scope,
+	// the key permissions and the file ownership permissions of its owner.
+	AllowedFileIds []string `json:"AllowedFileIds" redis:"-"`
 }
 
 // ApiPermission contains zero or more permissions as an uint16 format
@@ -161,4 +166,28 @@ type ApiKeyOutput struct {
 // IsUploadRequestKey returns true if it is used for file requests
 func (key *ApiKey) IsUploadRequestKey() bool {
 	return key.UploadRequestId != ""
+}
+
+// IsFileScoped returns true if the key carries an explicit file scope. A nil
+// scope means unrestricted legacy behaviour; a non-nil but empty slice means the
+// scope exists but currently contains no files, so every file is inaccessible.
+func (key *ApiKey) IsFileScoped() bool {
+	return key.AllowedFileIds != nil
+}
+
+// IsAllowedFile returns true if the key may access the file with the given ID.
+// Unscoped keys (nil scope, including all keys created before this feature)
+// always return true. A scoped key only returns true for IDs that are currently
+// in its scope. Access is re-evaluated on every call, so deleting a file,
+// transferring its ownership or revoking the key takes effect immediately.
+func (key *ApiKey) IsAllowedFile(fileId string) bool {
+	if key.AllowedFileIds == nil {
+		return true
+	}
+	for _, allowedId := range key.AllowedFileIds {
+		if allowedId == fileId {
+			return true
+		}
+	}
+	return false
 }

@@ -237,6 +237,29 @@ func TestApiKey_IsUploadRequestKey(t *testing.T) {
 	test.IsEqualBool(t, key.IsUploadRequestKey(), false)
 }
 
+func TestApiKey_FileScope(t *testing.T) {
+	key := &ApiKey{}
+	// A nil scope means unscoped and keeps the legacy behaviour
+	test.IsEqualBool(t, key.IsFileScoped(), false)
+	test.IsEqualBool(t, key.IsAllowedFile("anyFile"), true)
+	test.IsEqualBool(t, key.IsAllowedFile(""), true)
+
+	// A non-nil but empty scope is still a scoped key and permits nothing
+	key.AllowedFileIds = []string{}
+	test.IsEqualBool(t, key.IsFileScoped(), true)
+	test.IsEqualBool(t, key.IsAllowedFile("anyFile"), false)
+
+	key.AllowedFileIds = []string{"file1", "file2"}
+	test.IsEqualBool(t, key.IsFileScoped(), true)
+	test.IsEqualBool(t, key.IsAllowedFile("file1"), true)
+	test.IsEqualBool(t, key.IsAllowedFile("file2"), true)
+	test.IsEqualBool(t, key.IsAllowedFile("file3"), false)
+	test.IsEqualBool(t, key.IsAllowedFile(""), false)
+	// A scoped key must not gain access through partial matches
+	key.AllowedFileIds = []string{"file1"}
+	test.IsEqualBool(t, key.IsAllowedFile("file10"), false)
+}
+
 func TestApiPermissionFromString(t *testing.T) {
 	tests := []struct {
 		name      string

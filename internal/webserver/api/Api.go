@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -83,7 +84,7 @@ func parseRequestUrl(r *http.Request) string {
 	return strings.Replace(r.URL.String(), "/api", "", 1)
 }
 
-func apiEditFile(w http.ResponseWriter, r requestParser, user models.User, _ models.ApiKey) {
+func apiEditFile(w http.ResponseWriter, r requestParser, user models.User, apiKey models.ApiKey) {
 	request, ok := r.(*paramFilesModify)
 	if !ok {
 		panic("invalid parameter passed")
@@ -94,6 +95,10 @@ func apiEditFile(w http.ResponseWriter, r requestParser, user models.User, _ mod
 	file, ok := database.GetMetaDataById(request.Id)
 	if !ok {
 		sendError(w, http.StatusNotFound, errorcodes.NotFound, "Invalid file ID provided.")
+		return
+	}
+	if !isFileAccessibleForKey(apiKey, file) {
+		sendError(w, http.StatusUnauthorized, errorcodes.NoPermission, "No permission to edit file.")
 		return
 	}
 	if file.UserId != user.Id && !user.HasPermission(models.UserPermEditOtherUploads) {
@@ -235,6 +240,73 @@ func apiModifyApiKey(w http.ResponseWriter, r requestParser, user models.User, _
 	}
 }
 
+// apiModifyApiKeyFileScope adds or removes a single file ID from the optional
+// file scope of an API key. A scoped key can only access files whose IDs are in
+// its scope, intersected with the owner's file permissions. Keys without a
+// scope keep the legacy unrestricted behaviour.
+func apiModifyApiKeyFileScope(w http.ResponseWriter, r requestParser, user models.User, _ models.ApiKey) {
+	request, ok := r.(*paramAuthFileScope)
+	if !ok {
+		panic("invalid parameter passed")
+	}
+
+	if configuration.GetEnvironment().DisableApiMenu && !user.IsAdmin() {
+		sendError(w, http.StatusForbidden, errorcodes.NoPermission, "User API keys are disabled for this instance")
+		return
+	}
+
+	apimutex.Lock(apimutex.TypeApiKey, request.KeyId)
+	defer apimutex.Unlock(apimutex.TypeApiKey, request.KeyId)
+
+	apiKeyOwner, apiKey, ok := isValidKeyForEditing(request.KeyId)
+	if !ok {
+		sendError(w, http.StatusNotFound, errorcodes.NotFound, "Invalid key ID provided.")
+		return
+	}
+	if apiKey.IsSystemKey {
+		sendError(w, http.StatusForbidden, errorcodes.NoPermission, "Token API keys cannot be modified")
+		return
+	}
+	if apiKeyOwner.Id != user.Id && !user.HasPermission(models.UserPermManageApiKeys) {
+		sendError(w, http.StatusUnauthorized, errorcodes.NoPermission, "No permission to edit this API key")
+		return
+	}
+
+	// Adding a scope entry is only possible for files that currently exist and
+	// that the key owner is allowed to access. Revocation accepts any ID so that
+	// stale entries pointing at deleted files can be cleaned up.
+	if request.GrantFileScope {
+		file, fileFound := storage.GetFile(request.FileId)
+		if !fileFound {
+			sendError(w, http.StatusNotFound, errorcodes.NotFound, "Invalid file ID provided.")
+			return
+		}
+		if file.UserId != apiKeyOwner.Id && !apiKeyOwner.HasPermission(models.UserPermListOtherUploads) {
+			sendError(w, http.StatusUnauthorized, errorcodes.NoPermission, "No permission to scope this file")
+			return
+		}
+		if apiKey.AllowedFileIds != nil && apiKey.IsAllowedFile(request.FileId) {
+			return
+		}
+		apiKey.AllowedFileIds = append(apiKey.AllowedFileIds, request.FileId)
+		database.SaveApiKey(apiKey)
+		return
+	}
+
+	apiKey.AllowedFileIds = slices.DeleteFunc(apiKey.AllowedFileIds, func(id string) bool {
+		return id == request.FileId
+	})
+	database.SaveApiKey(apiKey)
+}
+
+// isFileAccessibleForKey returns true if the API key's file scope permits access
+// to the given file. Unscoped keys always pass. For scoped keys the scope is
+// evaluated on every call, so deleting or re-owning the file removes access
+// immediately without having to update the key.
+func isFileAccessibleForKey(apiKey models.ApiKey, file models.File) bool {
+	return apiKey.IsAllowedFile(file.Id)
+}
+
 // isValidKeyForEditing checks if the provided API key is either a public or private ID and returns the user and API
 // key model (including the private ID)
 func isValidKeyForEditing(apiKey string) (models.User, models.ApiKey, bool) {
@@ -339,7 +411,7 @@ func renameApiKeyFriendlyName(id string, newName string) error {
 	return nil
 }
 
-func apiDeleteFile(w http.ResponseWriter, r requestParser, user models.User, _ models.ApiKey) {
+func apiDeleteFile(w http.ResponseWriter, r requestParser, user models.User, apiKey models.ApiKey) {
 	request, ok := r.(*paramFilesDelete)
 	if !ok {
 		panic("invalid parameter passed")
@@ -347,6 +419,10 @@ func apiDeleteFile(w http.ResponseWriter, r requestParser, user models.User, _ m
 	file, ok := database.GetMetaDataById(request.Id)
 	if !ok {
 		sendError(w, http.StatusNotFound, errorcodes.NotFound, "Invalid file ID provided.")
+		return
+	}
+	if !isFileAccessibleForKey(apiKey, file) {
+		sendError(w, http.StatusUnauthorized, errorcodes.NoPermission, "No permission to delete this file")
 		return
 	}
 	if file.UserId != user.Id && !user.HasPermission(models.UserPermDeleteOtherUploads) {
@@ -361,7 +437,7 @@ func apiDeleteFile(w http.ResponseWriter, r requestParser, user models.User, _ m
 	}
 }
 
-func apiRestoreFile(w http.ResponseWriter, r requestParser, user models.User, _ models.ApiKey) {
+func apiRestoreFile(w http.ResponseWriter, r requestParser, user models.User, apiKey models.ApiKey) {
 	request, ok := r.(*paramFilesRestore)
 	if !ok {
 		panic("invalid parameter passed")
@@ -369,6 +445,10 @@ func apiRestoreFile(w http.ResponseWriter, r requestParser, user models.User, _ 
 	file, ok := database.GetMetaDataById(request.Id)
 	if !ok {
 		sendError(w, http.StatusNotFound, errorcodes.NotFound, "Invalid file ID provided or file has already been deleted.")
+		return
+	}
+	if !isFileAccessibleForKey(apiKey, file) {
+		sendError(w, http.StatusUnauthorized, errorcodes.NoPermission, "No permission to restore this file")
 		return
 	}
 	if file.UserId != user.Id && !user.HasPermission(models.UserPermDeleteOtherUploads) {
@@ -576,18 +656,18 @@ func apiConfigInfo(w http.ResponseWriter, _ requestParser, _ models.User, _ mode
 	_, _ = w.Write(result)
 }
 
-func apiList(w http.ResponseWriter, r requestParser, user models.User, _ models.ApiKey) {
+func apiList(w http.ResponseWriter, r requestParser, user models.User, apiKey models.ApiKey) {
 	request, ok := r.(*paramFilesListAll)
 	if !ok {
 		panic("invalid parameter passed")
 	}
-	validFiles := getFilesForUser(user, request.ShowFileRequests, false)
+	validFiles := getFilesForUser(user, apiKey, request.ShowFileRequests, false)
 	result, err := json.Marshal(validFiles)
 	helper.Check(err)
 	_, _ = w.Write(result)
 }
 
-func getFilesForUser(user models.User, includeUploadRequests, onlyEndToEndEncryptedFiles bool) []models.FileApiOutput {
+func getFilesForUser(user models.User, apiKey models.ApiKey, includeUploadRequests, onlyEndToEndEncryptedFiles bool) []models.FileApiOutput {
 	var validFiles []models.FileApiOutput
 	timeNow := time.Now().Unix()
 	config := configuration.Get()
@@ -596,6 +676,10 @@ func getFilesForUser(user models.User, includeUploadRequests, onlyEndToEndEncryp
 			continue
 		}
 		if onlyEndToEndEncryptedFiles && !element.Encryption.IsEndToEndEncrypted {
+			continue
+		}
+		// Intersection of key file scope and owner-level file visibility
+		if !isFileAccessibleForKey(apiKey, element) {
 			continue
 		}
 		if element.UserId == user.Id || user.HasPermission(models.UserPermListOtherUploads) {
@@ -609,7 +693,7 @@ func getFilesForUser(user models.User, includeUploadRequests, onlyEndToEndEncryp
 	return validFiles
 }
 
-func apiListSingle(w http.ResponseWriter, r requestParser, user models.User, _ models.ApiKey) {
+func apiListSingle(w http.ResponseWriter, r requestParser, user models.User, apiKey models.ApiKey) {
 	request, ok := r.(*paramFilesListSingle)
 	if !ok {
 		panic("invalid parameter passed")
@@ -617,6 +701,10 @@ func apiListSingle(w http.ResponseWriter, r requestParser, user models.User, _ m
 	file, ok := storage.GetFile(request.Id)
 	if !ok {
 		sendError(w, http.StatusNotFound, errorcodes.NotFound, "File not found")
+		return
+	}
+	if !isFileAccessibleForKey(apiKey, file) {
+		sendError(w, http.StatusUnauthorized, errorcodes.NoPermission, "No permission to view file")
 		return
 	}
 	if file.UserId != user.Id && !user.HasPermission(models.UserPermListOtherUploads) {
@@ -631,12 +719,12 @@ func apiListSingle(w http.ResponseWriter, r requestParser, user models.User, _ m
 	_, _ = w.Write(result)
 }
 
-func apiDownloadSingle(w http.ResponseWriter, r requestParser, user models.User, _ models.ApiKey) {
+func apiDownloadSingle(w http.ResponseWriter, r requestParser, user models.User, apiKey models.ApiKey) {
 	request, ok := r.(*paramFilesDownloadSingle)
 	if !ok {
 		panic("invalid parameter passed")
 	}
-	file, statusCode, errCode, errMessage := checkDownloadAllowed(request.Id, user)
+	file, statusCode, errCode, errMessage := checkDownloadAllowed(request.Id, user, apiKey)
 	if statusCode != 0 {
 		w.Header().Set("Content-Type", "application/json; charset=UTF-8")
 		sendError(w, statusCode, errCode, errMessage)
@@ -650,7 +738,7 @@ func apiDownloadSingle(w http.ResponseWriter, r requestParser, user models.User,
 	createAndOutputPresignedUrl([]string{file.Id}, w, "")
 }
 
-func apiDownloadZip(w http.ResponseWriter, r requestParser, user models.User, _ models.ApiKey) {
+func apiDownloadZip(w http.ResponseWriter, r requestParser, user models.User, apiKey models.ApiKey) {
 	request, ok := r.(*paramFilesDownloadZip)
 	if !ok {
 		panic("invalid parameter passed")
@@ -670,6 +758,11 @@ func apiDownloadZip(w http.ResponseWriter, r requestParser, user models.User, _ 
 			return
 		}
 		for _, file := range filerequest.GetAllFiles(fRequest) {
+			if !isFileAccessibleForKey(apiKey, file) {
+				w.Header().Set("Content-Type", "application/json; charset=UTF-8")
+				sendError(w, http.StatusUnauthorized, errorcodes.NoPermission, "No permission to download file request")
+				return
+			}
 			if file.UserId != user.Id && !user.HasPermission(models.UserPermListOtherUploads) {
 				w.Header().Set("Content-Type", "application/json; charset=UTF-8")
 				sendError(w, http.StatusUnauthorized, errorcodes.NoPermission, "No permission to download file request")
@@ -685,7 +778,7 @@ func apiDownloadZip(w http.ResponseWriter, r requestParser, user models.User, _ 
 		}
 	} else {
 		for _, fileId := range request.Ids {
-			file, statusCode, errCode, errMessage := checkDownloadAllowed(fileId, user)
+			file, statusCode, errCode, errMessage := checkDownloadAllowed(fileId, user, apiKey)
 			if statusCode != 0 {
 				w.Header().Set("Content-Type", "application/json; charset=UTF-8")
 				sendError(w, statusCode, errCode, errMessage)
@@ -707,10 +800,13 @@ func apiDownloadZip(w http.ResponseWriter, r requestParser, user models.User, _ 
 	createAndOutputPresignedUrl(requestedFileIds, w, request.Filename)
 }
 
-func checkDownloadAllowed(fileId string, user models.User) (models.File, int, int, string) {
+func checkDownloadAllowed(fileId string, user models.User, apiKey models.ApiKey) (models.File, int, int, string) {
 	file, ok := storage.GetFile(fileId)
 	if !ok {
 		return models.File{}, http.StatusNotFound, errorcodes.NotFound, "file not found"
+	}
+	if !isFileAccessibleForKey(apiKey, file) {
+		return models.File{}, http.StatusUnauthorized, errorcodes.NoPermission, "no permission to download file"
 	}
 	if file.UserId != user.Id && !user.HasPermission(models.UserPermListOtherUploads) {
 		return models.File{}, http.StatusUnauthorized, errorcodes.NoPermission, "no permission to download file"
@@ -755,7 +851,7 @@ func apiUploadFile(w http.ResponseWriter, r requestParser, user models.User, _ m
 	}
 }
 
-func apiDuplicateFile(w http.ResponseWriter, r requestParser, user models.User, _ models.ApiKey) {
+func apiDuplicateFile(w http.ResponseWriter, r requestParser, user models.User, apiKey models.ApiKey) {
 	request, ok := r.(*paramFilesDuplicate)
 	if !ok {
 		panic("invalid parameter passed")
@@ -763,6 +859,10 @@ func apiDuplicateFile(w http.ResponseWriter, r requestParser, user models.User, 
 	file, ok := storage.GetFile(request.Id)
 	if !ok {
 		sendError(w, http.StatusNotFound, errorcodes.NotFound, "Invalid id provided.")
+		return
+	}
+	if !isFileAccessibleForKey(apiKey, file) {
+		sendError(w, http.StatusUnauthorized, errorcodes.NoPermission, "No permission to duplicate this file")
 		return
 	}
 	if file.UserId != user.Id && !user.HasPermission(models.UserPermListOtherUploads) {
@@ -786,7 +886,7 @@ func apiDuplicateFile(w http.ResponseWriter, r requestParser, user models.User, 
 	outputFileApiInfo(w, newFile)
 }
 
-func apiChangeFileOwner(w http.ResponseWriter, r requestParser, user models.User, _ models.ApiKey) {
+func apiChangeFileOwner(w http.ResponseWriter, r requestParser, user models.User, apiKey models.ApiKey) {
 	request, ok := r.(*paramFilesChangeOwner)
 	if !ok {
 		panic("invalid parameter passed")
@@ -798,6 +898,10 @@ func apiChangeFileOwner(w http.ResponseWriter, r requestParser, user models.User
 	file, ok := storage.GetFile(request.Id)
 	if !ok {
 		sendError(w, http.StatusNotFound, errorcodes.NotFound, "Invalid id provided.")
+		return
+	}
+	if !isFileAccessibleForKey(apiKey, file) {
+		sendError(w, http.StatusUnauthorized, errorcodes.NoPermission, "No permission to edit this file")
 		return
 	}
 	if !user.HasPermission(models.UserPermEditOtherUploads) {
@@ -824,6 +928,10 @@ func apiReplaceFile(w http.ResponseWriter, r requestParser, user models.User, ap
 		sendError(w, http.StatusNotFound, errorcodes.NotFound, "Invalid id provided.")
 		return
 	}
+	if !isFileAccessibleForKey(apikey, fileOriginal) {
+		sendError(w, http.StatusUnauthorized, errorcodes.NoPermission, "No permission to replace this file")
+		return
+	}
 	if fileOriginal.UserId != user.Id && !user.HasPermission(models.UserPermReplaceOtherUploads) {
 		sendError(w, http.StatusUnauthorized, errorcodes.NoPermission, "No permission to replace this file")
 		return
@@ -836,6 +944,10 @@ func apiReplaceFile(w http.ResponseWriter, r requestParser, user models.User, ap
 	fileNewContent, ok := storage.GetFile(request.IdNewContent)
 	if !ok {
 		sendError(w, http.StatusNotFound, errorcodes.NotFound, "Invalid id provided.")
+		return
+	}
+	if !isFileAccessibleForKey(apikey, fileNewContent) {
+		sendError(w, http.StatusUnauthorized, errorcodes.NoPermission, "No permission to use this file as replacement content")
 		return
 	}
 	if fileNewContent.UserId != user.Id && !user.HasPermission(models.UserPermListOtherUploads) {
@@ -1144,7 +1256,7 @@ func apiLogResetTraffic(w http.ResponseWriter, _ requestParser, _ models.User, _
 	_, _ = w.Write([]byte(`{"Result":"OK"}`))
 }
 
-func apiE2eGet(w http.ResponseWriter, _ requestParser, user models.User, _ models.ApiKey) {
+func apiE2eGet(w http.ResponseWriter, _ requestParser, user models.User, apiKey models.ApiKey) {
 	if !e2emutex.IsLocked(user.Id) {
 		w.WriteHeader(http.StatusBadRequest)
 		_, _ = w.Write([]byte("{\"result\":\"error\",\"errormessage\":\"mutex was not acquired or has expired\"}"))
@@ -1152,7 +1264,7 @@ func apiE2eGet(w http.ResponseWriter, _ requestParser, user models.User, _ model
 	}
 	info := database.GetEnd2EndInfo(user.Id)
 	// If e2e is supported for upload requests at some point, this needs to be changed
-	files := getFilesForUser(user, false, true)
+	files := getFilesForUser(user, apiKey, false, true)
 	ids := make([]string, len(files))
 	for i, file := range files {
 		ids[i] = file.Id

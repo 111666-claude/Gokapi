@@ -22,7 +22,7 @@ type DatabaseProvider struct {
 }
 
 // DatabaseSchemeVersion contains the version number to be expected from the current database. If lower, an upgrade will be performed
-const DatabaseSchemeVersion = 15
+const DatabaseSchemeVersion = 16
 
 // New returns an instance
 func New(dbConfig models.DbConnection) (DatabaseProvider, error) {
@@ -129,6 +129,12 @@ func (p DatabaseProvider) Upgrade(currentDbVersion int) {
 			}
 		}
 	}
+	// < next release: adds optional per-file scope to API keys. Existing keys get
+	// an empty scope and therefore keep their previous, unrestricted behaviour
+	if currentDbVersion < 16 {
+		err := p.rawSqlite(`ALTER TABLE ApiKeys ADD COLUMN "AllowedFileIds" TEXT NOT NULL DEFAULT '';`)
+		helper.Check(err)
+	}
 }
 
 // GetDbVersion gets the version number of the database
@@ -212,6 +218,7 @@ func (p DatabaseProvider) createNewDatabase() error {
 			"UserId" INTEGER NOT NULL,
 			"PublicId" TEXT NOT NULL UNIQUE ,
 			"UploadRequestId"	TEXT NOT NULL,
+			"AllowedFileIds"	TEXT NOT NULL DEFAULT '',
 			PRIMARY KEY("Id")
 		) WITHOUT ROWID;
 		CREATE TABLE "E2EConfig" (

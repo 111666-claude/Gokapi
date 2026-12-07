@@ -12,11 +12,35 @@ const (
 	prefixApiKeys = "apikey:"
 )
 
+// apiKeyRedis is the storage representation of an API key. Redis hashes cannot
+// store slices, so the optional file scope is kept as a comma-separated string
+// and converted to models.ApiKey.AllowedFileIds on read.
+type apiKeyRedis struct {
+	models.ApiKey
+	AllowedFileIdsRaw string `redis:"AllowedFileIds"`
+}
+
+func scopeToCsv(ids []string) string {
+	return strings.Join(ids, ",")
+}
+
+func scopeFromCsv(raw string) []string {
+	if raw == "" {
+		return nil
+	}
+	return strings.Split(raw, ",")
+}
+
 func dbToApiKey(id string, input []any) (models.ApiKey, error) {
-	var result models.ApiKey
-	err := redigo.ScanStruct(input, &result)
-	result.Id = strings.Replace(id, prefixApiKeys, "", 1)
-	return result, err
+	var stored apiKeyRedis
+	err := redigo.ScanStruct(input, &stored)
+	stored.Id = strings.Replace(id, prefixApiKeys, "", 1)
+	if err != nil {
+		return models.ApiKey{}, err
+	}
+	result := stored.ApiKey
+	result.AllowedFileIds = scopeFromCsv(stored.AllowedFileIdsRaw)
+	return result, nil
 }
 
 // GetAllApiKeys returns a map with all API keys
@@ -55,7 +79,8 @@ func (p DatabaseProvider) GetApiKeyByPublicKey(publicKey string) (string, bool) 
 
 // SaveApiKey saves the API key to the database
 func (p DatabaseProvider) SaveApiKey(apikey models.ApiKey) {
-	p.setHashMap(p.buildArgs(prefixApiKeys + apikey.Id).AddFlat(apikey))
+	stored := apiKeyRedis{ApiKey: apikey, AllowedFileIdsRaw: scopeToCsv(apikey.AllowedFileIds)}
+	p.setHashMap(p.buildArgs(prefixApiKeys + apikey.Id).AddFlat(stored))
 	if apikey.Expiry != 0 {
 		p.setExpiryAt(prefixApiKeys+apikey.Id, apikey.Expiry)
 	}

@@ -147,6 +147,12 @@ var routes = []apiRoute{
 		RequestParser: &paramAuthModify{},
 	},
 	{
+		Url:           "/auth/filescope",
+		ApiPerm:       models.ApiPermApiMod,
+		execution:     apiModifyApiKeyFileScope,
+		RequestParser: &paramAuthFileScope{},
+	},
+	{
 		Url:           "/auth/delete",
 		ApiPerm:       models.ApiPermApiMod,
 		execution:     apiDeleteKey,
@@ -511,6 +517,26 @@ type paramAuthDelete struct {
 }
 
 func (p *paramAuthDelete) ProcessParameter(_ *http.Request) error { return nil }
+
+type paramAuthFileScope struct {
+	KeyId          string `header:"targetKey" required:"true"`
+	FileId         string `header:"fileId" required:"true"`
+	scopeModifier  string `header:"scopeModifier" required:"true"`
+	GrantFileScope bool
+	foundHeaders   map[string]bool
+}
+
+func (p *paramAuthFileScope) ProcessParameter(_ *http.Request) error {
+	switch strings.ToUpper(p.scopeModifier) {
+	case "GRANT":
+		p.GrantFileScope = true
+	case "REVOKE":
+		p.GrantFileScope = false
+	default:
+		return errors.New("invalid scope modifier")
+	}
+	return nil
+}
 
 type paramUserCreate struct {
 	Username     string `header:"username" required:"true"`

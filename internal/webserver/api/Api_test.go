@@ -9,6 +9,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -1869,4 +1870,425 @@ func TestChunkCompleteSanitisationUnit(t *testing.T) {
 	test.IsEqualBool(t, strings.HasPrefix(p.FileHeader.Filename, ".."), false)
 	test.IsEqualBool(t, strings.Contains(p.FileHeader.Filename, "\r"), false)
 	test.IsEqualBool(t, strings.Contains(p.FileHeader.Filename, "\n"), false)
+}
+
+const (
+	idScopeUserA   = 103
+	idScopeUserB   = 104
+	idScopeFile1   = "scopeFile1"
+	idScopeFile2   = "scopeFile2"
+	idScopeFile3   = "scopeFile3"
+	idScopedKeyA   = "scopedKeyA"
+	idScopedKeyB   = "scopedKeyB"
+	idUnscopedKeyA = "unscopedKeyA"
+	shaScopeFile1  = "scopetestsha100000000000000000000000001"
+	shaScopeFile2  = "scopetestsha100000000000000000000000002"
+	shaScopeFile3  = "scopetestsha100000000000000000000000003"
+)
+
+// writeScopeContentFile creates the physical content file that storage.GetFile
+// requires, named after the file's SHA1 inside the configured data directory.
+func writeScopeContentFile(t *testing.T, sha1, content string) {
+	t.Helper()
+	err := os.WriteFile(filepath.Join(configuration.Get().DataDir, sha1), []byte(content), 0600)
+	test.IsNil(t, err)
+}
+
+// removeScopeContentFiles deletes physical content files left by the scope tests
+func removeScopeContentFiles() {
+	for _, sha1 := range []string{shaScopeFile1, shaScopeFile2, shaScopeFile3} {
+		_ = os.Remove(filepath.Join(configuration.Get().DataDir, sha1))
+	}
+}
+
+// createScopeTestData provisions two users, three files and two API keys with
+// all file-related permissions. Key A is scoped to file 1 and 2, key B is
+// created without a scope to verify legacy behaviour.
+func createScopeTestData(t *testing.T) {
+	t.Helper()
+	// Make provisioning idempotent so tests sharing these fixed IDs cannot
+	// pollute each other when a previous assertion failed before cleanup.
+	cleanupScopeTestData(t)
+	database.SaveUser(models.User{
+		Id:            idScopeUserA,
+		Name:          "scopeUserA",
+		Permissions:   models.UserPermissionNone,
+		UserLevel:     models.UserLevelUser,
+		ResetPassword: false,
+	}, false)
+	database.SaveUser(models.User{
+		Id:            idScopeUserB,
+		Name:          "scopeUserB",
+		Permissions:   models.UserPermissionNone,
+		UserLevel:     models.UserLevelUser,
+		ResetPassword: false,
+	}, false)
+	files := []struct {
+		id     string
+		sha1   string
+		userId int
+	}{
+		{idScopeFile1, shaScopeFile1, idScopeUserA},
+		{idScopeFile2, shaScopeFile2, idScopeUserA},
+		{idScopeFile3, shaScopeFile3, idScopeUserB},
+	}
+	for _, entry := range files {
+		// storage.GetFile requires the physical content file named after the SHA1
+		writeScopeContentFile(t, entry.sha1, "scope-"+entry.id)
+		database.SaveMetaData(models.File{
+			Id:                 entry.id,
+			Name:               entry.id + "Name",
+			SHA1:               entry.sha1,
+			UnlimitedDownloads: true,
+			UnlimitedTime:      true,
+			UserId:             entry.userId,
+		})
+	}
+	allFilePerms := models.ApiPermView | models.ApiPermDownload | models.ApiPermEdit |
+		models.ApiPermDelete | models.ApiPermReplace | models.ApiPermUpload | models.ApiPermApiMod
+	database.SaveApiKey(models.ApiKey{
+		Id:             idScopedKeyA,
+		PublicId:       idScopedKeyA,
+		FriendlyName:   "Scoped A",
+		Permissions:    allFilePerms,
+		UserId:         idScopeUserA,
+		AllowedFileIds: []string{idScopeFile1, idScopeFile2},
+	})
+	database.SaveApiKey(models.ApiKey{
+		Id:           idUnscopedKeyA,
+		PublicId:     idUnscopedKeyA,
+		FriendlyName: "Unscoped A",
+		Permissions:  allFilePerms,
+		UserId:       idScopeUserA,
+	})
+}
+
+func cleanupScopeTestData(t *testing.T) {
+	t.Helper()
+	for _, keyId := range []string{idScopedKeyA, idScopedKeyB, idUnscopedKeyA} {
+		if _, ok := database.GetApiKey(keyId); ok {
+			database.DeleteApiKey(keyId)
+		}
+	}
+	for _, id := range []string{idScopeFile1, idScopeFile2, idScopeFile3} {
+		if _, ok := database.GetMetaDataById(id); ok {
+			database.DeleteMetaData(id)
+		}
+	}
+	removeScopeContentFiles()
+	for _, userId := range []int{idScopeUserA, idScopeUserB} {
+		if _, ok := database.GetUser(userId); ok {
+			database.DeleteUser(userId)
+		}
+	}
+}
+
+func listedFileIds(t *testing.T, apiKeyId string) []string {
+	t.Helper()
+	w, r := getRecorder("/files/list", apiKeyId, []test.Header{})
+	Process(w, r)
+	test.IsEqualInt(t, w.Code, http.StatusOK)
+	var result []models.FileApiOutput
+	err := json.Unmarshal(w.Body.Bytes(), &result)
+	test.IsNil(t, err)
+	ids := make([]string, 0, len(result))
+	for _, entry := range result {
+		ids = append(ids, entry.Id)
+	}
+	slices.Sort(ids)
+	return ids
+}
+
+func TestApiKeyFileScopeEnforcement(t *testing.T) {
+	createScopeTestData(t)
+	defer cleanupScopeTestData(t)
+
+	// Scoped key A only sees the two files in its scope (both owned by user A)
+	test.IsEqual(t, listedFileIds(t, idScopedKeyA), []string{idScopeFile1, idScopeFile2})
+
+	// The legacy unscoped key sees all files owned by user A, which are the same
+	// two files here (the seeded test files belong to other users). This proves
+	// an empty scope does not accidentally restrict access.
+	test.IsEqual(t, listedFileIds(t, idUnscopedKeyA), []string{idScopeFile1, idScopeFile2})
+
+	// Metadata: scoped access succeeds, out-of-scope access is rejected
+	w, r := getRecorder("/files/list/"+idScopeFile1, idScopedKeyA, []test.Header{})
+	Process(w, r)
+	test.IsEqualInt(t, w.Code, http.StatusOK)
+
+	w, r = getRecorder("/files/list/"+idScopeFile3, idScopedKeyA, []test.Header{})
+	Process(w, r)
+	test.IsEqualInt(t, w.Code, http.StatusUnauthorized)
+	test.ResponseBodyIs(t, w, `{"Result":"error","ErrorMessage":"No permission to view file","ErrorCode":6}`)
+
+	// Download: scope intersection applies as well
+	w, r = getRecorder("/files/download/"+idScopeFile2, idScopedKeyA, []test.Header{})
+	Process(w, r)
+	test.IsEqualInt(t, w.Code, http.StatusOK)
+
+	w, r = getRecorder("/files/download/"+idScopeFile3, idScopedKeyA, []test.Header{})
+	Process(w, r)
+	test.IsEqualInt(t, w.Code, http.StatusUnauthorized)
+
+	// Edit metadata of an out-of-scope file must fail
+	w, r = getRecorder("/files/modify", idScopedKeyA, []test.Header{{Name: "id", Value: idScopeFile3}})
+	Process(w, r)
+	test.IsEqualInt(t, w.Code, http.StatusUnauthorized)
+
+	// Deleting an out-of-scope file must fail and leave it untouched
+	w, r = getRecorder("/files/delete", idScopedKeyA, []test.Header{{Name: "id", Value: idScopeFile3}})
+	Process(w, r)
+	test.IsEqualInt(t, w.Code, http.StatusUnauthorized)
+	_, ok := database.GetMetaDataById(idScopeFile3)
+	test.IsEqualBool(t, ok, true)
+
+	// In-scope delete succeeds; the scope entry becomes stale automatically.
+	// Deletion removes the metadata asynchronously, so wait for the cleanup goroutine.
+	w, r = getRecorder("/files/delete", idScopedKeyA, []test.Header{{Name: "id", Value: idScopeFile1}})
+	Process(w, r)
+	test.IsEqualInt(t, w.Code, http.StatusOK)
+	waitForMetadataDeletion(t, idScopeFile1)
+	test.IsEqual(t, listedFileIds(t, idScopedKeyA), []string{idScopeFile2})
+
+	// Recreate file 1 for the remaining lifecycle tests
+	writeScopeContentFile(t, shaScopeFile1, "scope-"+idScopeFile1)
+	database.SaveMetaData(models.File{
+		Id:                 idScopeFile1,
+		Name:               idScopeFile1 + "Name",
+		SHA1:               shaScopeFile1,
+		UnlimitedDownloads: true,
+		UnlimitedTime:      true,
+		UserId:             idScopeUserA,
+	})
+}
+
+// waitForMetadataDeletion polls the database until the metadata of the given
+// file has been removed by the asynchronous cleanup, failing the test on timeout.
+func waitForMetadataDeletion(t *testing.T, fileId string) {
+	t.Helper()
+	startTime := time.Now()
+	for {
+		if time.Since(startTime) > 10*time.Second {
+			t.Fatalf("Timeout waiting for deletion of %s", fileId)
+		}
+		if _, ok := database.GetMetaDataById(fileId); !ok {
+			return
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+}
+
+func TestApiKeyFileScopeOwnershipIntersection(t *testing.T) {
+	createScopeTestData(t)
+	defer cleanupScopeTestData(t)
+
+	// User A's key scoped to file 3 (owned by B). User A has no "other uploads"
+	// permission yet, so the intersection is empty even though the ID is in scope.
+	apiKey, ok := database.GetApiKey(idScopedKeyA)
+	test.IsEqualBool(t, ok, true)
+	apiKey.AllowedFileIds = []string{idScopeFile3}
+	database.SaveApiKey(apiKey)
+
+	w, r := getRecorder("/files/list/"+idScopeFile3, idScopedKeyA, []test.Header{})
+	Process(w, r)
+	test.IsEqualInt(t, w.Code, http.StatusUnauthorized)
+
+	// Granting the owner the cross-user permission makes the scoped file reachable
+	grantUserPermission(t, idScopeUserA, models.UserPermListOtherUploads)
+	w, r = getRecorder("/files/list/"+idScopeFile3, idScopedKeyA, []test.Header{})
+	Process(w, r)
+	test.IsEqualInt(t, w.Code, http.StatusOK)
+
+	// Files outside the scope remain invisible regardless of user permissions
+	w, r = getRecorder("/files/list/"+idScopeFile1, idScopedKeyA, []test.Header{})
+	Process(w, r)
+	test.IsEqualInt(t, w.Code, http.StatusUnauthorized)
+	removeUserPermission(t, idScopeUserA, models.UserPermListOtherUploads)
+
+	// Transferring ownership of a scoped file revokes access immediately
+	file3, ok := database.GetMetaDataById(idScopeFile3)
+	test.IsEqualBool(t, ok, true)
+	file3.UserId = idScopeUserA
+	database.SaveMetaData(file3)
+	w, r = getRecorder("/files/list/"+idScopeFile3, idScopedKeyA, []test.Header{})
+	Process(w, r)
+	test.IsEqualInt(t, w.Code, http.StatusOK)
+	file3.UserId = idScopeUserB
+	database.SaveMetaData(file3)
+	w, r = getRecorder("/files/list/"+idScopeFile3, idScopedKeyA, []test.Header{})
+	Process(w, r)
+	test.IsEqualInt(t, w.Code, http.StatusUnauthorized)
+}
+
+func TestApiKeyFileScopeModification(t *testing.T) {
+	createScopeTestData(t)
+	defer cleanupScopeTestData(t)
+
+	// Users need the ManageApi permission to modify their own keys
+	grantUserPermission(t, idScopeUserB, models.UserPermManageApiKeys)
+	grantUserPermission(t, idScopeUserA, models.UserPermManageApiKeys)
+	defer removeUserPermission(t, idScopeUserB, models.UserPermManageApiKeys)
+	defer removeUserPermission(t, idScopeUserA, models.UserPermManageApiKeys)
+
+	// A second key owned by user B, used to verify cross-user scope management
+	allFilePerms := models.ApiPermView | models.ApiPermDownload | models.ApiPermEdit |
+		models.ApiPermDelete | models.ApiPermReplace | models.ApiPermUpload | models.ApiPermApiMod
+	database.SaveApiKey(models.ApiKey{
+		Id:           idScopedKeyB,
+		PublicId:     idScopedKeyB,
+		FriendlyName: "Scoped B",
+		Permissions:  allFilePerms,
+		UserId:       idScopeUserB,
+	})
+
+	// Invalid modifier is rejected
+	w, r := getRecorder("/auth/filescope", idScopedKeyB, []test.Header{
+		{Name: "targetKey", Value: idScopedKeyB},
+		{Name: "fileId", Value: idScopeFile3},
+		{Name: "scopeModifier", Value: "INVALID"},
+	})
+	Process(w, r)
+	test.IsEqualInt(t, w.Code, http.StatusBadRequest)
+
+	// Grant file 3 to key B's scope
+	w, r = getRecorder("/auth/filescope", idScopedKeyB, []test.Header{
+		{Name: "targetKey", Value: idScopedKeyB},
+		{Name: "fileId", Value: idScopeFile3},
+		{Name: "scopeModifier", Value: "GRANT"},
+	})
+	Process(w, r)
+	test.IsEqualInt(t, w.Code, http.StatusOK)
+	modified, ok := database.GetApiKey(idScopedKeyB)
+	test.IsEqualBool(t, ok, true)
+	test.IsEqual(t, modified.AllowedFileIds, []string{idScopeFile3})
+
+	// Granting an unknown file fails
+	w, r = getRecorder("/auth/filescope", idScopedKeyB, []test.Header{
+		{Name: "targetKey", Value: idScopedKeyB},
+		{Name: "fileId", Value: "doesNotExist"},
+		{Name: "scopeModifier", Value: "GRANT"},
+	})
+	Process(w, r)
+	test.IsEqualInt(t, w.Code, http.StatusNotFound)
+
+	// A key owner cannot scope a file they are not allowed to access
+	w, r = getRecorder("/auth/filescope", idScopedKeyB, []test.Header{
+		{Name: "targetKey", Value: idScopedKeyB},
+		{Name: "fileId", Value: idScopeFile1},
+		{Name: "scopeModifier", Value: "GRANT"},
+	})
+	Process(w, r)
+	test.IsEqualInt(t, w.Code, http.StatusUnauthorized)
+	modified, _ = database.GetApiKey(idScopedKeyB)
+	test.IsEqual(t, modified.AllowedFileIds, []string{idScopeFile3})
+
+	// Revocation works and allows cleaning up stale entries of deleted files
+	w, r = getRecorder("/auth/filescope", idScopedKeyB, []test.Header{
+		{Name: "targetKey", Value: idScopedKeyB},
+		{Name: "fileId", Value: idScopeFile3},
+		{Name: "scopeModifier", Value: "REVOKE"},
+	})
+	Process(w, r)
+	test.IsEqualInt(t, w.Code, http.StatusOK)
+	modified, _ = database.GetApiKey(idScopedKeyB)
+	test.IsEqualBool(t, modified.IsFileScoped(), false)
+
+	w, r = getRecorder("/auth/filescope", idScopedKeyB, []test.Header{
+		{Name: "targetKey", Value: idScopedKeyB},
+		{Name: "fileId", Value: "alreadyDeleted"},
+		{Name: "scopeModifier", Value: "REVOKE"},
+	})
+	Process(w, r)
+	test.IsEqualInt(t, w.Code, http.StatusOK)
+}
+
+func TestApiKeyFileScopeSystemKeyProtected(t *testing.T) {
+	createScopeTestData(t)
+	defer cleanupScopeTestData(t)
+
+	systemKey := models.ApiKey{
+		Id:           "systemScopeKey",
+		PublicId:     "systemScopeKey",
+		FriendlyName: "System",
+		Permissions:  models.ApiPermApiMod,
+		UserId:       idScopeUserA,
+		IsSystemKey:  true,
+	}
+	database.SaveApiKey(systemKey)
+	defer database.DeleteApiKey(systemKey.Id)
+
+	// Caller key with ApiPermApiMod so the request passes routing authorisation
+	// and reaches the system-key protection check inside the handler.
+	database.SaveApiKey(models.ApiKey{
+		Id:           "scopeAdminKey",
+		PublicId:     "scopeAdminKey",
+		FriendlyName: "Admin caller",
+		Permissions:  models.ApiPermApiMod,
+		UserId:       idScopeUserA,
+	})
+	defer database.DeleteApiKey("scopeAdminKey")
+	w, r := getRecorder("/auth/filescope", "scopeAdminKey", []test.Header{
+		{Name: "targetKey", Value: systemKey.Id},
+		{Name: "fileId", Value: idScopeFile1},
+		{Name: "scopeModifier", Value: "GRANT"},
+	})
+	Process(w, r)
+	test.IsEqualInt(t, w.Code, http.StatusForbidden)
+	test.ResponseBodyIs(t, w, `{"Result":"error","ErrorMessage":"Token API keys cannot be modified","ErrorCode":6}`)
+	stored, ok := database.GetApiKey(systemKey.Id)
+	test.IsEqualBool(t, ok, true)
+	test.IsEqualBool(t, stored.IsFileScoped(), false)
+}
+
+func TestApiKeyFileScopeReplace(t *testing.T) {
+	createScopeTestData(t)
+	defer cleanupScopeTestData(t)
+	grantUserPermission(t, idScopeUserA, models.UserPermManageApiKeys)
+	defer removeUserPermission(t, idScopeUserA, models.UserPermManageApiKeys)
+
+	// A replacement needs a second file providing the new content. It is created
+	// outside the scope of key A to verify the intersection check on idNewContent.
+	contentFile := models.File{
+		Id:                 "scopeReplaceContent",
+		Name:               "new-content.txt",
+		SHA1:               "scopetestsha100000000000000000000000009",
+		ContentType:        "text/plain",
+		UnlimitedDownloads: true,
+		UnlimitedTime:      true,
+		UserId:             idScopeUserA,
+		Encryption: models.EncryptionInfo{
+			IsEncrypted:         false,
+			IsEndToEndEncrypted: false,
+		},
+	}
+	writeScopeContentFile(t, contentFile.SHA1, "new content")
+	database.SaveMetaData(contentFile)
+	defer database.DeleteMetaData(contentFile.Id)
+	defer removeScopeContentFiles()
+
+	// Target file 1 is in scope, but the new content file is not -> rejected
+	w, r := getRecorder("/files/replace", idScopedKeyA, []test.Header{
+		{Name: "id", Value: idScopeFile1},
+		{Name: "idNewContent", Value: contentFile.Id},
+	})
+	Process(w, r)
+	test.IsEqualInt(t, w.Code, http.StatusUnauthorized)
+	test.ResponseBodyIs(t, w, `{"Result":"error","ErrorMessage":"No permission to use this file as replacement content","ErrorCode":6}`)
+
+	// An out-of-scope target file is rejected even when the content is in scope.
+	// First widen the key scope to the content file, while file 3 stays outside.
+	w, r = getRecorder("/auth/filescope", idScopedKeyA, []test.Header{
+		{Name: "targetKey", Value: idScopedKeyA},
+		{Name: "fileId", Value: contentFile.Id},
+		{Name: "scopeModifier", Value: "GRANT"},
+	})
+	Process(w, r)
+	test.IsEqualInt(t, w.Code, http.StatusOK)
+
+	w, r = getRecorder("/files/replace", idScopedKeyA, []test.Header{
+		{Name: "id", Value: idScopeFile3},
+		{Name: "idNewContent", Value: contentFile.Id},
+	})
+	Process(w, r)
+	test.IsEqualInt(t, w.Code, http.StatusUnauthorized)
 }
