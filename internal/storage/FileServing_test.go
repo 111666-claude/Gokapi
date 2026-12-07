@@ -2,6 +2,7 @@ package storage
 
 import (
 	"bytes"
+	"errors"
 	"fmt"
 	"io"
 	"mime/multipart"
@@ -9,6 +10,7 @@ import (
 	"net/textproto"
 	"os"
 	"strings"
+	"sync"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -992,4 +994,346 @@ func TestServeFilesAsZipSanitisation(t *testing.T) {
 	ServeFilesAsZip([]models.File{}, "my-archive", w, r)
 	cd = w.Result().Header.Get("Content-Disposition")
 	test.IsEqualBool(t, strings.Contains(cd, "my-archive.zip"), true)
+}
+
+// createExpiringTestFile creates a file metadata entry and its stored object for
+// expiry extension tests
+func createExpiringTestFile(t *testing.T, id, sha string, expireAt int64, downloadsRemaining int) models.File {
+	t.Helper()
+	err := os.WriteFile(configuration.Get().DataDir+"/"+sha, []byte("expiry extension test content"), 0600)
+	test.IsNil(t, err)
+	file := models.File{
+		Id:                 id,
+		Name:               id + ".txt",
+		SHA1:               sha,
+		Size:               "29 B",
+		SizeBytes:          29,
+		ContentType:        "text/plain",
+		ExpireAt:           expireAt,
+		DownloadsRemaining: downloadsRemaining,
+		UploadDate:         time.Now().Unix(),
+	}
+	database.SaveMetaData(file)
+	return file
+}
+
+// removeExpiringTestFile removes the metadata and the stored object of a test file
+func removeExpiringTestFile(id, sha string) {
+	database.DeleteMetaData(id)
+	_ = os.Remove(configuration.Get().DataDir + "/" + sha)
+}
+
+func TestExtendFileExpiry(t *testing.T) {
+	now := time.Now().Unix()
+	oldExpiry := now + 600
+	newExpiry := now + 86400
+
+	// Invalid or unknown IDs
+	_, err := ExtendFileExpiry("", oldExpiry, newExpiry)
+	test.IsEqualBool(t, errors.Is(err, ErrorFileNotFound), true)
+	_, err = ExtendFileExpiry("doesnotexist", oldExpiry, newExpiry)
+	test.IsEqualBool(t, errors.Is(err, ErrorFileAlreadyDeleted), true)
+
+	file := createExpiringTestFile(t, "extendbasic1", "extendbasicsha1", oldExpiry, 3)
+	defer removeExpiringTestFile(file.Id, file.SHA1)
+
+	// The new expiry has to be in the future
+	_, err = ExtendFileExpiry(file.Id, oldExpiry, now-10)
+	test.IsEqualBool(t, errors.Is(err, ErrorInvalidExtensionExpiry), true)
+
+	// The version token has to match the stored expiry
+	_, err = ExtendFileExpiry(file.Id, oldExpiry+1, newExpiry)
+	test.IsEqualBool(t, errors.Is(err, ErrorExpiryVersionMismatch), true)
+
+	// Successful extension
+	extended, err := ExtendFileExpiry(file.Id, oldExpiry, newExpiry)
+	test.IsNil(t, err)
+	test.IsEqualInt64(t, extended.ExpireAt, newExpiry)
+	test.IsEqualInt64(t, extended.PendingDeletion, 0)
+	// The remaining downloads must not be reset
+	test.IsEqualInt(t, extended.DownloadsRemaining, 3)
+
+	// Downloads and listings use the new expiry
+	stored, ok := GetFile(file.Id)
+	test.IsEqualBool(t, ok, true)
+	test.IsEqualInt64(t, stored.ExpireAt, newExpiry)
+	test.IsEqualBool(t, IsExpiredFile(stored, now), false)
+
+	// Repeating the same request is idempotent
+	repeated, err := ExtendFileExpiry(file.Id, oldExpiry, newExpiry)
+	test.IsNil(t, err)
+	test.IsEqualInt64(t, repeated.ExpireAt, newExpiry)
+	test.IsEqualInt(t, repeated.DownloadsRemaining, 3)
+
+	// A stale version token is still rejected after the extension
+	_, err = ExtendFileExpiry(file.Id, oldExpiry, newExpiry+100)
+	test.IsEqualBool(t, errors.Is(err, ErrorExpiryVersionMismatch), true)
+
+	// A file pending deletion can be recovered within the recoverable window
+	pendingFile := createExpiringTestFile(t, "extendbasic2", "extendbasicsha2", oldExpiry, 2)
+	defer removeExpiringTestFile(pendingFile.Id, pendingFile.SHA1)
+	ok = DeleteFileSchedule(pendingFile.Id, 60_000, true)
+	test.IsEqualBool(t, ok, true)
+	stored, ok = database.GetMetaDataById(pendingFile.Id)
+	test.IsEqualBool(t, ok, true)
+	test.IsEqualBool(t, stored.IsPendingForDeletion(), true)
+	// Pending files are neither served nor listed
+	_, ok = GetFile(pendingFile.Id)
+	test.IsEqualBool(t, ok, false)
+
+	extended, err = ExtendFileExpiry(pendingFile.Id, oldExpiry, newExpiry)
+	test.IsNil(t, err)
+	test.IsEqualInt64(t, extended.PendingDeletion, 0)
+	test.IsEqualInt64(t, extended.ExpireAt, newExpiry)
+	test.IsEqualInt(t, extended.DownloadsRemaining, 2)
+	stored, ok = GetFile(pendingFile.Id)
+	test.IsEqualBool(t, ok, true)
+	test.IsEqualInt64(t, stored.ExpireAt, newExpiry)
+	test.FileExists(t, "test/data/extendbasicsha2")
+
+	// A file whose stored object is already gone can neither be extended nor resurrected
+	goneFile := createExpiringTestFile(t, "extendbasic3", "extendbasicsha3", oldExpiry, 1)
+	err = os.Remove(configuration.Get().DataDir + "/" + goneFile.SHA1)
+	test.IsNil(t, err)
+	_, err = ExtendFileExpiry(goneFile.Id, oldExpiry, newExpiry)
+	test.IsEqualBool(t, errors.Is(err, ErrorFileAlreadyDeleted), true)
+	test.FileDoesNotExist(t, "test/data/extendbasicsha3")
+	// The metadata is left in place for the cleanup worker
+	_, ok = database.GetMetaDataById(goneFile.Id)
+	test.IsEqualBool(t, ok, true)
+	removeExpiringTestFile(goneFile.Id, goneFile.SHA1)
+
+	// A file whose metadata was already removed by the cleanup cannot be extended
+	deletedFile := createExpiringTestFile(t, "extendbasic4", "extendbasicsha4", oldExpiry, 1)
+	database.DeleteMetaData(deletedFile.Id)
+	_, err = ExtendFileExpiry(deletedFile.Id, oldExpiry, newExpiry)
+	test.IsEqualBool(t, errors.Is(err, ErrorFileAlreadyDeleted), true)
+	_, ok = database.GetMetaDataById(deletedFile.Id)
+	test.IsEqualBool(t, ok, false)
+	_ = os.Remove(configuration.Get().DataDir + "/" + deletedFile.SHA1)
+
+	// Files with unlimited time do not match a time-based version token
+	unlimitedFile := createExpiringTestFile(t, "extendbasic5", "extendbasicsha5", oldExpiry, 1)
+	unlimitedFile.UnlimitedTime = true
+	database.SaveMetaData(unlimitedFile)
+	_, err = ExtendFileExpiry(unlimitedFile.Id, oldExpiry, newExpiry)
+	test.IsEqualBool(t, errors.Is(err, ErrorExpiryVersionMismatch), true)
+	removeExpiringTestFile(unlimitedFile.Id, unlimitedFile.SHA1)
+}
+
+// TestExtendFileExpiryCleanupRace uses a cleanup pause point to verify that an expiry
+// extension is honoured by the cleanup worker, even if the cleanup has already selected
+// the expired file for deletion
+func TestExtendFileExpiryCleanupRace(t *testing.T) {
+	now := time.Now().Unix()
+	oldExpiry := now - 10 // already expired, the cleanup worker will select it
+	newExpiry := now + 86400
+	file := createExpiringTestFile(t, "extendrace", "extendracesha", oldExpiry, 5)
+	defer removeExpiringTestFile(file.Id, file.SHA1)
+
+	var once sync.Once
+	paused := make(chan struct{})
+	release := make(chan struct{})
+	hook := func(fileId string) {
+		if fileId != file.Id {
+			return
+		}
+		once.Do(func() { close(paused) })
+		<-release
+	}
+	cleanupPauseHook.Store(&hook)
+	defer cleanupPauseHook.Store(nil)
+
+	cleanupDone := make(chan struct{})
+	go func() {
+		cleanupFileIfExpired(file.Id, now)
+		close(cleanupDone)
+	}()
+	// Wait until the cleanup worker is about to evaluate the expired file
+	<-paused
+	// The owner extends the expiry while the cleanup is paused
+	extended, err := ExtendFileExpiry(file.Id, oldExpiry, newExpiry)
+	test.IsNil(t, err)
+	test.IsEqualInt64(t, extended.ExpireAt, newExpiry)
+	close(release)
+	select {
+	case <-cleanupDone:
+	case <-time.After(30 * time.Second):
+		t.Fatal("cleanup worker did not resume after the pause point was released")
+	}
+
+	// The cleanup must have honoured the new expiry: object and metadata are intact
+	test.FileExists(t, "test/data/extendracesha")
+	stored, ok := database.GetMetaDataById(file.Id)
+	test.IsEqualBool(t, ok, true)
+	test.IsEqualInt64(t, stored.ExpireAt, newExpiry)
+	test.IsEqualInt64(t, stored.PendingDeletion, 0)
+	test.IsEqualInt(t, stored.DownloadsRemaining, 5)
+	_, ok = GetFile(file.Id)
+	test.IsEqualBool(t, ok, true)
+}
+
+// TestExtendFileExpiryCleanupIrreversible verifies that an extension is clearly rejected
+// once the cleanup has irreversibly removed the file
+func TestExtendFileExpiryCleanupIrreversible(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		now := time.Now().Unix()
+		oldExpiry := now - 10
+		newExpiry := now + 86400
+		file := createExpiringTestFile(t, "extendgone", "extendgonesha", oldExpiry, 1)
+
+		// The cleanup runs to completion before the extension is requested
+		CleanUp(false)
+		_, ok := database.GetMetaDataById(file.Id)
+		test.IsEqualBool(t, ok, false)
+		test.FileDoesNotExist(t, "test/data/extendgonesha")
+
+		// The deletion is irreversible: the extension is rejected and nothing is resurrected
+		_, err := ExtendFileExpiry(file.Id, oldExpiry, newExpiry)
+		test.IsEqualBool(t, errors.Is(err, ErrorFileAlreadyDeleted), true)
+		_, ok = database.GetMetaDataById(file.Id)
+		test.IsEqualBool(t, ok, false)
+		test.FileDoesNotExist(t, "test/data/extendgonesha")
+	})
+}
+
+// TestExtendFileExpiryScheduledDeletion verifies with a frozen clock that an expiry
+// extension within the recoverable window atomically cancels a scheduled deletion
+func TestExtendFileExpiryScheduledDeletion(t *testing.T) {
+	// The timestamps are based on the real clock, so that cleanup goroutines from
+	// previous tests do not remove the file while the bubble's clock is frozen
+	realNow := time.Now().Unix()
+	oldExpiry := realNow + 600
+	newExpiry := realNow + 86400
+	synctest.Test(t, func(t *testing.T) {
+		file := createExpiringTestFile(t, "extendsched", "extendschedsha", oldExpiry, 4)
+		defer removeExpiringTestFile(file.Id, file.SHA1)
+
+		// The cleanup worker marks the file as pending deletion
+		ok := DeleteFileSchedule(file.Id, 60_000, true)
+		test.IsEqualBool(t, ok, true)
+		stored, ok := database.GetMetaDataById(file.Id)
+		test.IsEqualBool(t, ok, true)
+		test.IsEqualBool(t, stored.IsPendingForDeletion(), true)
+
+		// The owner extends the expiry within the recoverable window
+		extended, err := ExtendFileExpiry(file.Id, oldExpiry, newExpiry)
+		test.IsNil(t, err)
+		test.IsEqualInt64(t, extended.ExpireAt, newExpiry)
+		test.IsEqualInt64(t, extended.PendingDeletion, 0)
+
+		// The scheduled deletion fires, but must not delete the extended file
+		time.Sleep(2 * time.Minute)
+		synctest.Wait()
+		test.FileExists(t, "test/data/extendschedsha")
+		stored, ok = database.GetMetaDataById(file.Id)
+		test.IsEqualBool(t, ok, true)
+		test.IsEqualInt64(t, stored.ExpireAt, newExpiry)
+		test.IsEqualInt(t, stored.DownloadsRemaining, 4)
+		_, ok = GetFile(file.Id)
+		test.IsEqualBool(t, ok, true)
+	})
+}
+
+// TestExtendFileExpiryAfterScheduledDeletion verifies with a frozen clock that an
+// extension is rejected once a scheduled deletion has become irreversible
+func TestExtendFileExpiryAfterScheduledDeletion(t *testing.T) {
+	// The timestamps are based on the real clock, so that cleanup goroutines from
+	// previous tests do not remove the file while the bubble's clock is frozen
+	realNow := time.Now().Unix()
+	oldExpiry := realNow + 600
+	newExpiry := realNow + 86400
+	synctest.Test(t, func(t *testing.T) {
+		file := createExpiringTestFile(t, "extendlate", "extendlatesha", oldExpiry, 1)
+
+		ok := DeleteFileSchedule(file.Id, 60_000, true)
+		test.IsEqualBool(t, ok, true)
+		// No extension happens, the scheduled deletion fires and the cleanup removes the file
+		time.Sleep(2 * time.Minute)
+		synctest.Wait()
+		_, ok = database.GetMetaDataById(file.Id)
+		test.IsEqualBool(t, ok, false)
+		test.FileDoesNotExist(t, "test/data/extendlatesha")
+
+		_, err := ExtendFileExpiry(file.Id, oldExpiry, newExpiry)
+		test.IsEqualBool(t, errors.Is(err, ErrorFileAlreadyDeleted), true)
+		_, ok = database.GetMetaDataById(file.Id)
+		test.IsEqualBool(t, ok, false)
+		test.FileDoesNotExist(t, "test/data/extendlatesha")
+	})
+}
+
+// TestExtendFileExpiryConcurrent verifies that two concurrent extensions are resolved
+// by the version token and that identical concurrent requests are idempotent
+func TestExtendFileExpiryConcurrent(t *testing.T) {
+	// The timestamps are based on the real clock, so that cleanup goroutines from
+	// previous tests do not remove the file while the bubble's clock is frozen
+	realNow := time.Now().Unix()
+	oldExpiry := realNow + 600
+	expiryA := realNow + 3600
+	expiryB := realNow + 7200
+	synctest.Test(t, func(t *testing.T) {
+		// Two concurrent extensions with different targets: exactly one wins
+		file := createExpiringTestFile(t, "extendconc1", "extendconcsha1", oldExpiry, 7)
+		defer removeExpiringTestFile(file.Id, file.SHA1)
+		results := make(chan error, 2)
+		go func() {
+			_, err := ExtendFileExpiry(file.Id, oldExpiry, expiryA)
+			results <- err
+		}()
+		go func() {
+			_, err := ExtendFileExpiry(file.Id, oldExpiry, expiryB)
+			results <- err
+		}()
+		synctest.Wait()
+		err1 := <-results
+		err2 := <-results
+		successCount := 0
+		for _, err := range []error{err1, err2} {
+			if err == nil {
+				successCount++
+			} else {
+				test.IsEqualBool(t, errors.Is(err, ErrorExpiryVersionMismatch), true)
+			}
+		}
+		test.IsEqualInt(t, successCount, 1)
+		stored, ok := database.GetMetaDataById(file.Id)
+		test.IsEqualBool(t, ok, true)
+		winnerExpiry := stored.ExpireAt
+		test.IsEqualBool(t, winnerExpiry == expiryA || winnerExpiry == expiryB, true)
+		// The remaining downloads must not be reset
+		test.IsEqualInt(t, stored.DownloadsRemaining, 7)
+		test.FileExists(t, "test/data/extendconcsha1")
+
+		// Replaying the winning request is idempotent
+		_, err := ExtendFileExpiry(file.Id, oldExpiry, winnerExpiry)
+		test.IsNil(t, err)
+		// Replaying the losing request is rejected
+		loserExpiry := expiryA
+		if winnerExpiry == expiryA {
+			loserExpiry = expiryB
+		}
+		_, err = ExtendFileExpiry(file.Id, oldExpiry, loserExpiry)
+		test.IsEqualBool(t, errors.Is(err, ErrorExpiryVersionMismatch), true)
+
+		// Two identical concurrent requests both succeed and are applied only once
+		file2 := createExpiringTestFile(t, "extendconc2", "extendconcsha2", oldExpiry, 2)
+		defer removeExpiringTestFile(file2.Id, file2.SHA1)
+		go func() {
+			_, err := ExtendFileExpiry(file2.Id, oldExpiry, expiryA)
+			results <- err
+		}()
+		go func() {
+			_, err := ExtendFileExpiry(file2.Id, oldExpiry, expiryA)
+			results <- err
+		}()
+		synctest.Wait()
+		test.IsNil(t, <-results)
+		test.IsNil(t, <-results)
+		stored, ok = database.GetMetaDataById(file2.Id)
+		test.IsEqualBool(t, ok, true)
+		test.IsEqualInt64(t, stored.ExpireAt, expiryA)
+		test.IsEqualInt(t, stored.DownloadsRemaining, 2)
+		test.FileExists(t, "test/data/extendconcsha2")
+	})
 }

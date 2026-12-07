@@ -1225,6 +1225,76 @@
         }
       }
     },
+    "/files/extend": {
+      "put": {
+        "tags": [
+          "files"
+        ],
+        "summary": "Extends the expiry of an uploaded file",
+        "description": "This API call extends the expiry of a single file in a versioned and idempotent manner. The header expectedExpiry acts as a version token and has to contain the expiry timestamp that was last read for the file; if the stored expiry has changed in the meantime, the request is rejected with 409. If the file is pending deletion, but the stored content still exists, the pending deletion is cancelled and the new expiry is applied. If the file has already been deleted, 404 is returned. Repeating an already applied request returns the current state without modifying it. Requires API permission EDIT. To extend files that were not uploaded by the user, the user needs to have the user permission EDIT",
+        "operationId": "extendfile",
+        "security": [
+          {
+            "apikey": [
+              "EDIT"
+            ]
+          }
+        ],
+        "parameters": [
+          {
+            "name": "id",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string"
+            },
+            "description": "ID of file to be extended"
+          },
+          {
+            "name": "expectedExpiry",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "integer"
+            },
+            "description": "Unix timestamp of the file expiration date that was last read. Acts as a version token for the extension."
+          },
+          {
+            "name": "expiryTimestamp",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "integer"
+            },
+            "description": "Unix timestamp of the new file expiration date. Has to be in the future."
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Operation successful",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/File"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid ID supplied, incorrect data type sent or new expiry is not in the future"
+          },
+          "401": {
+            "description": "Invalid API key provided for authentication or API key does not have the required permission"
+          },
+          "404": {
+            "description": "Invalid ID provided or file has already been deleted"
+          },
+          "409": {
+            "description": "File has been modified since the expiry was read"
+          }
+        }
+      }
+    },
     "/files/replace": {
       "put": {
         "tags": [

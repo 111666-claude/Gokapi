@@ -130,6 +130,41 @@ func apiEditFile(w http.ResponseWriter, r requestParser, user models.User, _ mod
 	outputFileApiInfo(w, file)
 }
 
+// apiExtendFile extends the expiry of a single file. The request is versioned with the
+// expiry the client has last seen and is idempotent. If the cleanup of the file is
+// already irreversible, an error is returned.
+func apiExtendFile(w http.ResponseWriter, r requestParser, user models.User, _ models.ApiKey) {
+	request, ok := r.(*paramFilesExtend)
+	if !ok {
+		panic("invalid parameter passed")
+	}
+	file, ok := database.GetMetaDataById(request.Id)
+	if !ok {
+		sendError(w, http.StatusNotFound, errorcodes.NotFound, "Invalid file ID provided or file has already been deleted.")
+		return
+	}
+	if file.UserId != user.Id && !user.HasPermission(models.UserPermEditOtherUploads) {
+		sendError(w, http.StatusUnauthorized, errorcodes.NoPermission, "No permission to edit file.")
+		return
+	}
+	file, err := storage.ExtendFileExpiry(request.Id, request.ExpectedExpiry, request.ExpiryTimestamp)
+	if err != nil {
+		switch {
+		case errors.Is(err, storage.ErrorFileNotFound), errors.Is(err, storage.ErrorFileAlreadyDeleted):
+			sendError(w, http.StatusNotFound, errorcodes.NotFound, "Invalid file ID provided or file has already been deleted.")
+		case errors.Is(err, storage.ErrorExpiryVersionMismatch):
+			sendError(w, http.StatusConflict, errorcodes.ResourceCanNotBeEdited, "File has been modified since the expiry was read.")
+		case errors.Is(err, storage.ErrorInvalidExtensionExpiry):
+			sendError(w, http.StatusBadRequest, errorcodes.InvalidUserInput, "New expiry timestamp must be in the future.")
+		default:
+			sendError(w, http.StatusInternalServerError, errorcodes.InternalServer, "Internal error")
+		}
+		return
+	}
+	logging.LogEdit(file, user)
+	outputFileApiInfo(w, file)
+}
+
 // generateNewKey generates and saves a new API key
 func generateNewKey(defaultPermissions bool, userId int, friendlyName, filerequstId string) models.ApiKey {
 	if friendlyName == "" {

@@ -18,6 +18,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/forceu/gokapi/internal/configuration"
@@ -53,6 +54,18 @@ var ErrorFileNotFound = errors.New("file not found")
 
 // ErrorInvalidPresign is raised when an invalid presign key has been passed or it has expired
 var ErrorInvalidPresign = errors.New("invalid presign")
+
+// ErrorFileAlreadyDeleted is raised when an expiry extension is requested for a file whose
+// deletion is already irreversible, as the cleanup has already removed the metadata or the
+// stored object
+var ErrorFileAlreadyDeleted = errors.New("file has already been deleted and can no longer be extended")
+
+// ErrorExpiryVersionMismatch is raised when the expected expiry version of an extension
+// request does not match the currently stored expiry, e.g. due to a concurrent modification
+var ErrorExpiryVersionMismatch = errors.New("file expiry has changed since the submitted version was read")
+
+// ErrorInvalidExtensionExpiry is raised when the requested new expiry is not in the future
+var ErrorInvalidExtensionExpiry = errors.New("new expiry timestamp must be in the future")
 
 // NewFile creates a new file in the system. Called after an upload from the API has been completed. If a file with the same sha1 hash
 // already exists, it is deduplicated. This function gathers information about the file, creates an ID and saves
@@ -812,6 +825,62 @@ func FileExists(file models.File, dataDir string) bool {
 	return exists
 }
 
+// ExtendFileExpiry extends the expiry of a single file in a versioned and idempotent manner.
+//
+// expectedExpiry acts as a version token and has to match the currently stored ExpireAt
+// timestamp of a time-limited file. If it does not match (e.g. due to a concurrent
+// modification), no changes are made and ErrorExpiryVersionMismatch is returned.
+//
+// If the file has been marked as pending deletion, but the stored object still exists
+// (recoverable window), the pending deletion is cancelled atomically with regards to the
+// cleanup worker and the new expiry is applied. If the cleanup has already removed the
+// metadata or the stored object, the deletion is irreversible and ErrorFileAlreadyDeleted
+// is returned - a deleted object is never resurrected.
+//
+// Repeating a request that has already been applied is a no-op and returns the current
+// state, making retries idempotent. DownloadsRemaining and DownloadCount are never modified.
+func ExtendFileExpiry(fileId string, expectedExpiry, newExpiry int64) (models.File, error) {
+	if fileId == "" {
+		return models.File{}, ErrorFileNotFound
+	}
+	if newExpiry <= time.Now().Unix() {
+		return models.File{}, ErrorInvalidExtensionExpiry
+	}
+	apimutex.Lock(apimutex.TypeMetaData, fileId)
+	defer apimutex.Unlock(apimutex.TypeMetaData, fileId)
+	file, ok := database.GetMetaDataById(fileId)
+	if !ok {
+		// The metadata has already been removed by the cleanup, the deletion is irreversible
+		return models.File{}, ErrorFileAlreadyDeleted
+	}
+	if isExtensionAlreadyApplied(file, newExpiry) {
+		// Idempotent replay of a previously applied request. The stored object still
+		// has to exist, otherwise the cleanup is irreversible.
+		if !FileExists(file, configuration.Get().DataDir) {
+			return models.File{}, ErrorFileAlreadyDeleted
+		}
+		return file, nil
+	}
+	if file.UnlimitedTime || file.ExpireAt != expectedExpiry {
+		return models.File{}, ErrorExpiryVersionMismatch
+	}
+	if !FileExists(file, configuration.Get().DataDir) {
+		// The stored object is already gone, the deletion is irreversible
+		return models.File{}, ErrorFileAlreadyDeleted
+	}
+	file.ExpireAt = newExpiry
+	file.UnlimitedTime = false
+	file.PendingDeletion = 0
+	database.SaveMetaData(file)
+	return file, nil
+}
+
+// isExtensionAlreadyApplied returns true if the file is already in the exact state
+// that a successful expiry extension to newExpiry would produce
+func isExtensionAlreadyApplied(file models.File, newExpiry int64) bool {
+	return !file.UnlimitedTime && !file.IsPendingForDeletion() && file.ExpireAt == newExpiry
+}
+
 // CleanUp removes expired files from the config and from the filesystem if they are not referenced by other files anymore
 // Will be called periodically or after a file has been manually deleted in the admin view.
 // If the parameter periodic is true, this function is recursive and calls itself every hour.
@@ -819,23 +888,8 @@ func CleanUp(periodic bool) {
 	downloadstatus.Clean()
 	timeNow := time.Now().Unix()
 	wasItemDeleted := false
-	for key, element := range database.GetAllMetadata() {
-		fileExists := FileExists(element, configuration.Get().DataDir)
-		if !fileExists || isExpiredFileWithoutDownload(element, timeNow) || isPendingToBeDeleted(element, timeNow) {
-			deleteFile := true
-			for _, secondLoopElement := range database.GetAllMetadata() {
-				if (element.Id != secondLoopElement.Id) && (element.SHA1 == secondLoopElement.SHA1) {
-					deleteFile = false
-					break
-				}
-			}
-			if deleteFile && fileExists {
-				deleteSource(element, configuration.Get().DataDir)
-			}
-			if element.HotlinkId != "" {
-				database.DeleteHotlink(element.HotlinkId)
-			}
-			database.DeleteMetaData(key)
+	for fileId := range database.GetAllMetadata() {
+		if cleanupFileIfExpired(fileId, timeNow) {
 			wasItemDeleted = true
 		}
 	}
@@ -854,6 +908,48 @@ func CleanUp(periodic bool) {
 			CleanUp(periodic)
 		}()
 	}
+}
+
+// cleanupPauseHook is nil in production and only set by tests. If set, it is called by
+// the cleanup worker right before a file is evaluated for deletion, allowing tests to
+// pause the cleanup at a deterministic point and to coordinate concurrent modifications.
+var cleanupPauseHook atomic.Pointer[func(fileId string)]
+
+// cleanupFileIfExpired evaluates a single file for deletion and removes its metadata and,
+// if no other file references the same content, its stored object. Returns true if the
+// file was deleted.
+// The metadata is re-read while holding the file's metadata lock, so that concurrent
+// changes (e.g. an expiry extension with ExtendFileExpiry) that were applied before the
+// lock was acquired are honoured and the file is not deleted based on stale data.
+func cleanupFileIfExpired(fileId string, timeNow int64) bool {
+	if hook := cleanupPauseHook.Load(); hook != nil {
+		(*hook)(fileId)
+	}
+	apimutex.Lock(apimutex.TypeMetaData, fileId)
+	defer apimutex.Unlock(apimutex.TypeMetaData, fileId)
+	element, ok := database.GetMetaDataById(fileId)
+	if !ok {
+		return false
+	}
+	fileExists := FileExists(element, configuration.Get().DataDir)
+	if !fileExists || isExpiredFileWithoutDownload(element, timeNow) || isPendingToBeDeleted(element, timeNow) {
+		deleteFile := true
+		for _, secondLoopElement := range database.GetAllMetadata() {
+			if (element.Id != secondLoopElement.Id) && (element.SHA1 == secondLoopElement.SHA1) {
+				deleteFile = false
+				break
+			}
+		}
+		if deleteFile && fileExists {
+			deleteSource(element, configuration.Get().DataDir)
+		}
+		if element.HotlinkId != "" {
+			database.DeleteHotlink(element.HotlinkId)
+		}
+		database.DeleteMetaData(fileId)
+		return true
+	}
+	return false
 }
 
 func getUserMap() map[int]models.User {
@@ -993,18 +1089,32 @@ func DeleteFile(fileId string, deleteSource bool) bool {
 	if fileId == "" {
 		return false
 	}
+	apimutex.Lock(apimutex.TypeMetaData, fileId)
 	file, ok := database.GetMetaDataById(fileId)
 	if !ok {
+		apimutex.Unlock(apimutex.TypeMetaData, fileId)
 		return false
 	}
+	expireFileMetadata(file)
+	apimutex.Unlock(apimutex.TypeMetaData, fileId)
+	finalizeFileDeletion(fileId, deleteSource)
+	return true
+}
+
+// expireFileMetadata marks a file as expired in the database.
+// The metadata lock for the file has to be held by the caller.
+func expireFileMetadata(file models.File) {
 	file.ExpireAt = 0
 	file.UnlimitedTime = false
 	database.SaveMetaData(file)
-	downloadstatus.SetAllComplete(file.Id)
+}
+
+// finalizeFileDeletion completes a deletion after the metadata has been expired
+func finalizeFileDeletion(fileId string, deleteSource bool) {
+	downloadstatus.SetAllComplete(fileId)
 	if deleteSource {
 		go CleanUp(false)
 	}
-	return true
 }
 
 // DeleteFiles deletes multiple files at once. This avoids race conditions when CleanUp is called multiple times
@@ -1025,25 +1135,33 @@ func DeleteFileSchedule(fileId string, delayMs int, deleteSource bool) bool {
 	if fileId == "" {
 		return false
 	}
+	deletionTime := time.Now().Add(time.Duration(delayMs) * time.Millisecond).Unix()
+	apimutex.Lock(apimutex.TypeMetaData, fileId)
 	file, ok := database.GetMetaDataById(fileId)
 	if !ok {
+		apimutex.Unlock(apimutex.TypeMetaData, fileId)
 		return false
 	}
-	deletionTime := time.Now().Add(time.Duration(delayMs) * time.Millisecond).Unix()
 	file.PendingDeletion = deletionTime
 	database.SaveMetaData(file)
+	apimutex.Unlock(apimutex.TypeMetaData, fileId)
 	// Explicit parameter to avoid accidental changes
 	go func(id string, timestamp int64) {
 		time.Sleep(time.Duration(delayMs) * time.Millisecond)
+		apimutex.Lock(apimutex.TypeMetaData, id)
 		// A new models.File needs to be assigned to avoid a racy mutation
 		retrievedFile, exists := database.GetMetaDataById(id)
-		if !exists {
+		// To prevent race conditions, it is checked if the deletion time is the same time that was
+		// originally set. The check and the expiry are executed atomically while holding the metadata
+		// lock, so that a concurrent expiry extension either happens before this check (cancelling the
+		// deletion by resetting PendingDeletion) or after the file has been expired.
+		if !exists || retrievedFile.PendingDeletion != timestamp {
+			apimutex.Unlock(apimutex.TypeMetaData, id)
 			return
 		}
-		// To prevent race conditions, it is checked if the deletion time is the same time that was originally set
-		if retrievedFile.PendingDeletion == timestamp {
-			DeleteFile(id, deleteSource)
-		}
+		expireFileMetadata(retrievedFile)
+		apimutex.Unlock(apimutex.TypeMetaData, id)
+		finalizeFileDeletion(id, deleteSource)
 	}(fileId, deletionTime)
 	return true
 }
@@ -1054,6 +1172,8 @@ func CancelPendingFileDeletion(fileId string) (models.File, bool) {
 	if fileId == "" {
 		return models.File{}, false
 	}
+	apimutex.Lock(apimutex.TypeMetaData, fileId)
+	defer apimutex.Unlock(apimutex.TypeMetaData, fileId)
 	file, ok := database.GetMetaDataById(fileId)
 	if !ok {
 		return models.File{}, false

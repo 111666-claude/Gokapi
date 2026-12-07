@@ -117,6 +117,12 @@ var routes = []apiRoute{
 		RequestParser: &paramFilesModify{},
 	},
 	{
+		Url:           "/files/extend",
+		ApiPerm:       models.ApiPermEdit,
+		execution:     apiExtendFile,
+		RequestParser: &paramFilesExtend{},
+	},
+	{
 		Url:           "/files/replace",
 		ApiPerm:       models.ApiPermReplace,
 		execution:     apiReplaceFile,
@@ -438,6 +444,15 @@ func (p *paramFilesModify) ProcessParameter(_ *http.Request) error {
 	p.IsPasswordSet = p.foundHeaders["password"]
 	return nil
 }
+
+type paramFilesExtend struct {
+	Id              string `header:"id" required:"true"`
+	ExpectedExpiry  int64  `header:"expectedExpiry" required:"true"`
+	ExpiryTimestamp int64  `header:"expiryTimestamp" required:"true"`
+	foundHeaders    map[string]bool
+}
+
+func (p *paramFilesExtend) ProcessParameter(_ *http.Request) error { return nil }
 
 type paramFilesReplace struct {
 	Id            string `header:"id" required:"true"`

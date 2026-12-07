@@ -379,6 +379,57 @@ func (p *paramFilesModify) New() requestParser {
 	return &paramFilesModify{}
 }
 
+// ParseRequest reads r and saves the passed header values in the paramFilesExtend struct
+// In the end, ProcessParameter() is called
+func (p *paramFilesExtend) ParseRequest(r *http.Request) error {
+	var err error
+	var exists bool
+	p.foundHeaders = make(map[string]bool)
+
+	// RequestParser header value "id", required: true
+	exists, err = checkHeaderExists(r, "id", true, true)
+	if err != nil {
+		return err
+	}
+	p.foundHeaders["id"] = exists
+	if exists {
+		p.Id = r.Header.Get("id")
+	}
+
+	// RequestParser header value "expectedExpiry", required: true
+	exists, err = checkHeaderExists(r, "expectedExpiry", true, false)
+	if err != nil {
+		return err
+	}
+	p.foundHeaders["expectedExpiry"] = exists
+	if exists {
+		p.ExpectedExpiry, err = parseHeaderInt64(r, "expectedExpiry")
+		if err != nil {
+			return fmt.Errorf("invalid value in header expectedExpiry supplied")
+		}
+	}
+
+	// RequestParser header value "expiryTimestamp", required: true
+	exists, err = checkHeaderExists(r, "expiryTimestamp", true, false)
+	if err != nil {
+		return err
+	}
+	p.foundHeaders["expiryTimestamp"] = exists
+	if exists {
+		p.ExpiryTimestamp, err = parseHeaderInt64(r, "expiryTimestamp")
+		if err != nil {
+			return fmt.Errorf("invalid value in header expiryTimestamp supplied")
+		}
+	}
+
+	return p.ProcessParameter(r)
+}
+
+// New returns a new instance of paramFilesExtend struct
+func (p *paramFilesExtend) New() requestParser {
+	return &paramFilesExtend{}
+}
+
 // ParseRequest reads r and saves the passed header values in the paramFilesReplace struct
 // In the end, ProcessParameter() is called
 func (p *paramFilesReplace) ParseRequest(r *http.Request) error {

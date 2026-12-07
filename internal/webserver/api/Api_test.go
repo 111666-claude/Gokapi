@@ -1236,6 +1236,114 @@ func testRestoreFileCall(t *testing.T, apiKey models.ApiKey, fileId string, resu
 	apiRestoreFile(w, &paramAuthCreate{}, models.User{Id: 7}, apiKey)
 }
 
+func TestExtendFile(t *testing.T) {
+	config := configuration.Get()
+	now := time.Now().Unix()
+	oldExpiry := now + 600
+	newExpiry := now + 86400
+	const testSha = "extendapitestsha"
+	err := os.WriteFile(configuration.Get().DataDir+"/"+testSha, []byte("extend test"), 0600)
+	test.IsNil(t, err)
+	defer func() {
+		_ = os.Remove(configuration.Get().DataDir + "/" + testSha)
+	}()
+	fileUser := models.File{
+		Id:                 "extendfileuser",
+		Name:               "extendfileuser",
+		SHA1:               testSha,
+		ExpireAt:           oldExpiry,
+		DownloadsRemaining: 1,
+		UserId:             idUser,
+	}
+	fileAdmin := models.File{
+		Id:                 "extendfileadmin",
+		Name:               "extendfileadmin",
+		SHA1:               testSha,
+		ExpireAt:           oldExpiry,
+		DownloadsRemaining: 1,
+		UserId:             idSuperAdmin,
+	}
+	database.SaveMetaData(fileUser)
+	database.SaveMetaData(fileAdmin)
+	defer database.DeleteMetaData(fileUser.Id)
+	defer database.DeleteMetaData(fileAdmin.Id)
+
+	getExpectedOutput := func(file models.File) string {
+		output, err := file.ToFileApiOutput(config.ServerUrl, config.IncludeFilename)
+		test.IsNil(t, err)
+		result, err := json.Marshal(output)
+		test.IsNil(t, err)
+		return string(result)
+	}
+
+	apiKey := testAuthorisation(t, "/files/extend", models.ApiPermEdit)
+	testExtendFileCall(t, apiKey, "", "", "", 400, `{"Result":"error","ErrorMessage":"header id is required","ErrorCode":4}`)
+	testExtendFileCall(t, apiKey, "invalid", "1", "2", 404, `{"Result":"error","ErrorMessage":"Invalid file ID provided or file has already been deleted.","ErrorCode":5}`)
+	testExtendFileCall(t, apiKey, fileUser.Id, "", "2", 400, `{"Result":"error","ErrorMessage":"header expectedExpiry is required","ErrorCode":4}`)
+	testExtendFileCall(t, apiKey, fileUser.Id, "1", "", 400, `{"Result":"error","ErrorMessage":"header expiryTimestamp is required","ErrorCode":4}`)
+	testExtendFileCall(t, apiKey, fileUser.Id, "invalid", "2", 400, `{"Result":"error","ErrorMessage":"invalid value in header expectedExpiry supplied","ErrorCode":4}`)
+	testExtendFileCall(t, apiKey, fileUser.Id, "1", "invalid", 400, `{"Result":"error","ErrorMessage":"invalid value in header expiryTimestamp supplied","ErrorCode":4}`)
+	// The new expiry has to be in the future
+	testExtendFileCall(t, apiKey, fileUser.Id, strconv.FormatInt(oldExpiry, 10), "10", 400, `{"Result":"error","ErrorMessage":"New expiry timestamp must be in the future.","ErrorCode":10}`)
+	// The version token has to match the stored expiry
+	testExtendFileCall(t, apiKey, fileUser.Id, strconv.FormatInt(oldExpiry+1, 10), strconv.FormatInt(newExpiry, 10), 409, `{"Result":"error","ErrorMessage":"File has been modified since the expiry was read.","ErrorCode":19}`)
+	// No permission to extend files of other users
+	testExtendFileCall(t, apiKey, fileAdmin.Id, strconv.FormatInt(oldExpiry, 10), strconv.FormatInt(newExpiry, 10), 401, `{"Result":"error","ErrorMessage":"No permission to edit file.","ErrorCode":6}`)
+
+	// Successful extension
+	expectedFile := fileUser
+	expectedFile.ExpireAt = newExpiry
+	testExtendFileCall(t, apiKey, fileUser.Id, strconv.FormatInt(oldExpiry, 10), strconv.FormatInt(newExpiry, 10), 200, getExpectedOutput(expectedFile))
+
+	stored, ok := database.GetMetaDataById(fileUser.Id)
+	test.IsEqualBool(t, ok, true)
+	test.IsEqualInt64(t, stored.ExpireAt, newExpiry)
+	test.IsEqualInt64(t, stored.PendingDeletion, 0)
+	// The remaining downloads must not be reset
+	test.IsEqualInt(t, stored.DownloadsRemaining, 1)
+
+	// Repeating the same request is idempotent
+	testExtendFileCall(t, apiKey, fileUser.Id, strconv.FormatInt(oldExpiry, 10), strconv.FormatInt(newExpiry, 10), 200, getExpectedOutput(expectedFile))
+	// A stale version token is rejected
+	testExtendFileCall(t, apiKey, fileUser.Id, strconv.FormatInt(oldExpiry, 10), strconv.FormatInt(newExpiry+100, 10), 409, `{"Result":"error","ErrorMessage":"File has been modified since the expiry was read.","ErrorCode":19}`)
+
+	// Users with the edit permission for other uploads can extend files of other users
+	grantUserPermission(t, idUser, models.UserPermEditOtherUploads)
+	expectedFile = fileAdmin
+	expectedFile.ExpireAt = newExpiry
+	testExtendFileCall(t, apiKey, fileAdmin.Id, strconv.FormatInt(oldExpiry, 10), strconv.FormatInt(newExpiry, 10), 200, getExpectedOutput(expectedFile))
+	removeUserPermission(t, idUser, models.UserPermEditOtherUploads)
+
+	stored, ok = database.GetMetaDataById(fileAdmin.Id)
+	test.IsEqualBool(t, ok, true)
+	test.IsEqualInt64(t, stored.ExpireAt, newExpiry)
+	test.IsEqualInt(t, stored.DownloadsRemaining, 1)
+}
+
+func testExtendFileCall(t *testing.T, apiKey models.ApiKey, fileId, expectedExpiry, newExpiry string, resultCode int, expectedResponse string) {
+	t.Helper()
+	const apiUrl = "/files/extend"
+	headers := []test.Header{{}}
+	if fileId != "" {
+		headers = append(headers, test.Header{Name: "id", Value: fileId})
+	}
+	if expectedExpiry != "" {
+		headers = append(headers, test.Header{Name: "expectedExpiry", Value: expectedExpiry})
+	}
+	if newExpiry != "" {
+		headers = append(headers, test.Header{Name: "expiryTimestamp", Value: newExpiry})
+	}
+	w, r := getRecorder(apiUrl, apiKey.Id, headers)
+	Process(w, r)
+	test.IsEqualInt(t, w.Code, resultCode)
+	if expectedResponse != "" {
+		test.ResponseBodyIs(t, w, expectedResponse)
+	}
+
+	defer test.ExpectPanic(t)
+	apiExtendFile(w, &paramAuthCreate{}, models.User{Id: 7}, apiKey)
+}
+
 func TestList(t *testing.T) {
 	const apiUrl = "/files/list"
 	apiKey := testAuthorisation(t, apiUrl, models.ApiPermView)
