@@ -628,10 +628,10 @@ func showDownload(w http.ResponseWriter, r *http.Request) {
 // Handling of /h/ and /hotlink/
 // Hotlinks an image or returns a static error image if image has expired
 func showHotlink(w http.ResponseWriter, r *http.Request) {
-	hotlinkId := strings.Replace(r.URL.Path, "/hotlink/", "", 1)
-	hotlinkId = strings.Replace(hotlinkId, "/h/", "", 1)
+	keyId := strings.Replace(r.URL.Path, "/hotlink/", "", 1)
+	keyId = strings.Replace(keyId, "/h/", "", 1)
 	addNoCacheHeader(w)
-	file, ok := storage.GetFileByHotlink(hotlinkId)
+	file, ok := storage.GetDownloadFileByHotlink(keyId, r)
 	if !ok || file.IsFileRequest() {
 		w.Header().Set("Content-Type", "image/svg+xml")
 		_, _ = w.Write(imageExpiredPicture)
@@ -1071,7 +1071,9 @@ func downloadPresigned(w http.ResponseWriter, r *http.Request) {
 
 func serveFile(id string, isRootUrl bool, w http.ResponseWriter, r *http.Request) {
 	addNoCacheHeader(w)
-	savedFile, ok := storage.GetFile(id)
+	// Lease-aware resolution: a valid resume lease can continue even after the
+	// file's last quota was occupied by that same lease.
+	savedFile, ok := storage.GetDownloadFile(id, r)
 
 	if !ok || savedFile.IsFileRequest() {
 		if isRootUrl {

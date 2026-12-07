@@ -231,6 +231,17 @@ func GetDownloadsRemaining(id string) int {
 	return db.GetDownloadsRemaining(id)
 }
 
+// TryConsumeDownload atomically occupies one download quota of a limited file.
+// Returns true if a quota was consumed, false if the file has no quota left.
+func TryConsumeDownload(id string) bool {
+	return db.TryConsumeDownload(id)
+}
+
+// RefundDownload returns one occupied download quota to a limited file.
+func RefundDownload(id string) {
+	db.RefundDownload(id)
+}
+
 // Session Section
 
 // GetSession returns the session with the given ID or false if not a valid ID

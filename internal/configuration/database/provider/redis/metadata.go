@@ -103,3 +103,30 @@ func (p DatabaseProvider) GetDownloadsRemaining(id string) int {
 	}
 	return file.DownloadsRemaining
 }
+
+// luaTryConsumeDownload atomically occupies one download quota of a limited
+// file. The check and decrement run in a single Lua script so concurrent
+// requests and restarts cannot over-issue quotas.
+const luaTryConsumeDownload = `
+local remaining = tonumber(redis.call('HGET', KEYS[1], 'DownloadsRemaining') or '0')
+if remaining == nil or remaining <= 0 then
+	return 0
+end
+redis.call('HINCRBY', KEYS[1], 'DownloadsRemaining', -1)
+redis.call('HINCRBY', KEYS[1], 'DownloadCount', 1)
+return 1
+`
+
+// TryConsumeDownload atomically occupies one download quota of a limited file.
+func (p DatabaseProvider) TryConsumeDownload(id string) bool {
+	conn := p.pool.Get()
+	defer conn.Close()
+	result, err := redigo.Int(conn.Do("EVAL", luaTryConsumeDownload, 1, p.dbPrefix+prefixMetaData+id))
+	helper.Check(err)
+	return result == 1
+}
+
+// RefundDownload returns one previously occupied download quota to a limited file.
+func (p DatabaseProvider) RefundDownload(id string) {
+	p.increaseHashmapIntField(prefixMetaData+id, "DownloadsRemaining")
+}

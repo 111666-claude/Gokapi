@@ -42,6 +42,10 @@ type Environment struct {
 	LengthId int `env:"LENGTH_ID" envDefault:"15" minValue:"5"`
 	// Sets the length of the hotlink IDs
 	LengthHotlinkId int `env:"LENGTH_HOTLINK_ID" envDefault:"40" minValue:"8"`
+	// Sets the idle lifetime in seconds of a short-lived download lease for
+	// files with a limited number of downloads. Range requests and resume
+	// retries presenting the same lease do not consume additional downloads.
+	DownloadLeaseTTLSeconds int `env:"DOWNLOAD_LEASE_TTL_SECONDS" envDefault:"600" minValue:"1"`
 	// Also outputs all log file entries to the console output, if set to true
 	LogToStdout bool `env:"LOG_STDOUT" envDefault:"false"`
 	// Sets the maximum allowed file size in MB

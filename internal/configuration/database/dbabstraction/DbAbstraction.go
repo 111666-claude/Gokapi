@@ -75,6 +75,14 @@ type Database interface {
 	IncreaseDownloadCount(id string, decreaseRemainingDownloads bool)
 	// GetDownloadsRemaining returns the remaining downloads of a file that does not implement UnlimitedDownloads
 	GetDownloadsRemaining(id string) int
+	// TryConsumeDownload atomically occupies one download quota of a limited
+	// file: it increments DownloadCount and decrements DownloadsRemaining only
+	// while at least one quota remains. It returns true if the occupation
+	// succeeded, false if no quota was left.
+	TryConsumeDownload(id string) bool
+	// RefundDownload returns one previously occupied download quota to a
+	// limited file. It is used when a download lease expires incomplete.
+	RefundDownload(id string)
 
 	// GetSession returns the session with the given ID or false if not a valid ID
 	GetSession(id string) (models.Session, bool)

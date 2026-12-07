@@ -33,6 +33,7 @@ import (
 	"github.com/forceu/gokapi/internal/storage/filesystem/s3filesystem/aws"
 	"github.com/forceu/gokapi/internal/storage/processingstatus"
 	"github.com/forceu/gokapi/internal/webserver/api/mutex/apimutex"
+	"github.com/forceu/gokapi/internal/webserver/downloadlease"
 	"github.com/forceu/gokapi/internal/webserver/downloadstatus"
 	"github.com/forceu/gokapi/internal/webserver/headers"
 	"github.com/forceu/gokapi/internal/webserver/sse"
@@ -618,26 +619,94 @@ func GetFileByHotlink(id string) (models.File, bool) {
 	return GetFile(fileId)
 }
 
+// GetDownloadFile resolves a file for a public download request. It behaves
+// like GetFile for ordinary requests, but it also lets a request that presents
+// a valid active download lease continue after the file's download quota has
+// been exhausted: a lease occupies its quota at creation, so a remaining
+// count of zero is expected while the lease's Range/resume requests are in
+// flight. Only the download-count expiry is bridged this way; time expiry,
+// pending deletion and missing source data still reject the request.
+func GetDownloadFile(id string, r *http.Request) (models.File, bool) {
+	if file, ok := GetFile(id); ok {
+		return file, true
+	}
+	return getLeasedFileAfterQuotaExhausted(id, r)
+}
+
+// GetDownloadFileByHotlink is the hotlink variant of GetDownloadFile.
+func GetDownloadFileByHotlink(hotlinkId string, r *http.Request) (models.File, bool) {
+	if hotlinkId == "" {
+		return models.File{}, false
+	}
+	fileId, ok := database.GetHotlink(hotlinkId)
+	if !ok {
+		return models.File{}, false
+	}
+	return GetDownloadFile(fileId, r)
+}
+
+// getLeasedFileAfterQuotaExhausted re-checks the rejection reason and only
+// returns the metadata when the request carries a valid lease bound to the
+// same client.
+func getLeasedFileAfterQuotaExhausted(id string, r *http.Request) (models.File, bool) {
+	meta, found := database.GetMetaDataById(id)
+	if !found || meta.IsPendingForDeletion() {
+		return models.File{}, false
+	}
+	now := time.Now().Unix()
+	timeExpired := meta.ExpireAt < now && !meta.UnlimitedTime
+	countExhausted := meta.DownloadsRemaining < 1 && !meta.UnlimitedDownloads
+	if timeExpired || !countExhausted {
+		return models.File{}, false
+	}
+	if !checkIfValidAws(meta) || !FileExists(meta, configuration.Get().DataDir) {
+		return models.File{}, false
+	}
+	clientKey := downloadlease.ClientKey(logging.GetIpAddress(r), r.UserAgent())
+	token := downloadlease.TokenFromRequest(r, id)
+	if downloadlease.Default().Validate(token, id, clientKey) == nil {
+		return models.File{}, false
+	}
+	return meta, true
+}
+
 // ServeFile subtracts a download allowance and serves the file to the browser
 // Returns false if the file expired during the request (most likely race condition due to parallel downloads, requires recheckExpiry)
+//
+// For files with a finite download limit and increaseCounter enabled, the
+// request is governed by a short-lived download lease: the first authorized
+// request atomically occupies one quota, and subsequent Range/resume requests
+// carrying the same lease (and matching the client binding) are served
+// without consuming additional quota. See internal/webserver/downloadlease.
 func ServeFile(file models.File, w http.ResponseWriter, r *http.Request, forceDownload, increaseCounter, forceDecryption, recheckExpiry bool) bool {
-	apimutex.Lock(apimutex.TypeMetaData, file.Id)
-	if recheckExpiry {
-		if !file.UnlimitedDownloads {
-			file.DownloadsRemaining = database.GetDownloadsRemaining(file.Id)
-		}
-		if IsExpiredFile(file, time.Now().Unix()) {
-			apimutex.Unlock(apimutex.TypeMetaData, file.Id)
+	var lease *downloadlease.Lease
+	if increaseCounter && !file.UnlimitedDownloads {
+		var authorized bool
+		lease, authorized = authorizeDownloadLease(file, r, w, recheckExpiry)
+		if !authorized {
 			return false
 		}
+	} else {
+		// Unlimited downloads and requests that must not count preserve the
+		// historic per-request behaviour exactly.
+		apimutex.Lock(apimutex.TypeMetaData, file.Id)
+		if recheckExpiry {
+			if !file.UnlimitedDownloads {
+				file.DownloadsRemaining = database.GetDownloadsRemaining(file.Id)
+			}
+			if IsExpiredFile(file, time.Now().Unix()) {
+				apimutex.Unlock(apimutex.TypeMetaData, file.Id)
+				return false
+			}
+		}
+		if increaseCounter {
+			file.DownloadsRemaining = file.DownloadsRemaining - 1
+			file.DownloadCount = file.DownloadCount + 1
+			database.IncreaseDownloadCount(file.Id, !file.UnlimitedDownloads)
+			go sse.PublishDownloadCount(file)
+		}
+		apimutex.Unlock(apimutex.TypeMetaData, file.Id)
 	}
-	if increaseCounter {
-		file.DownloadsRemaining = file.DownloadsRemaining - 1
-		file.DownloadCount = file.DownloadCount + 1
-		database.IncreaseDownloadCount(file.Id, !file.UnlimitedDownloads)
-		go sse.PublishDownloadCount(file)
-	}
-	apimutex.Unlock(apimutex.TypeMetaData, file.Id)
 
 	logging.LogDownload(file, r, configuration.Get().SaveIp)
 	go serverstats.AddTraffic(uint64(file.SizeBytes))
@@ -651,6 +720,15 @@ func ServeFile(file models.File, w http.ResponseWriter, r *http.Request, forceDo
 		helper.Check(err)
 		if isBlocking {
 			downloadstatus.SetComplete(statusId)
+			if lease != nil {
+				// A proxied/decrypted stream delivered the full object.
+				downloadlease.Default().RecordInterval(lease.Token, downloadlease.Interval{Start: 0, End: file.SizeBytes - 1})
+			}
+		} else if lease != nil {
+			// The client was redirected to a pre-signed URL; delivery cannot
+			// be observed by Gokapi. Settle the lease so the occupied quota
+			// is charged and no timeout refund is issued.
+			downloadlease.Default().RecordInterval(lease.Token, downloadlease.Interval{Start: 0, End: file.SizeBytes - 1})
 		}
 		return true
 	}
@@ -676,11 +754,76 @@ func ServeFile(file models.File, w http.ResponseWriter, r *http.Request, forceDo
 			fmt.Println(err)
 			return true
 		}
+		if lease != nil {
+			// Server-side decryption streams the complete plaintext in one response.
+			downloadlease.Default().RecordInterval(lease.Token, downloadlease.Interval{Start: 0, End: file.SizeBytes - 1})
+		}
 	} else {
 		http.ServeContent(w, r, file.Name, time.Now(), fileHandler)
+		if lease != nil {
+			// Account for the byte interval(s) served so that a completed
+			// multi-range download settles the lease instead of being
+			// refunded when its TTL expires.
+			downloadlease.Default().RecordRequest(lease.Token, r, file.SizeBytes)
+		}
 	}
 	downloadstatus.SetComplete(statusId)
 	return true
+}
+
+// authorizeDownloadLease resolves the download lease for a finite-download
+// file. A valid lease presented by the same client is reused (the quota is
+// not touched); this also covers files whose last quota was occupied by this
+// lease and whose persisted remaining count is therefore zero. An unknown,
+// foreign or expired token is ignored and a new logical download is
+// authorized, which atomically occupies exactly one quota. It returns nil
+// and false if the file has expired or no quota remains; in that case no
+// response headers or body have been written yet.
+func authorizeDownloadLease(file models.File, r *http.Request, w http.ResponseWriter, recheckExpiry bool) (*downloadlease.Lease, bool) {
+	manager := downloadlease.Default()
+
+	apimutex.Lock(apimutex.TypeMetaData, file.Id)
+	defer apimutex.Unlock(apimutex.TypeMetaData, file.Id)
+
+	clientKey := downloadlease.ClientKey(logging.GetIpAddress(r), r.UserAgent())
+	token := downloadlease.TokenFromRequest(r, file.Id)
+
+	// Lease continuation takes precedence over the remaining-count check: the
+	// lease already atomically occupied its quota at creation.
+	if token != "" {
+		if existing := manager.Validate(token, file.Id, clientKey); existing != nil {
+			if file.IsPendingForDeletion() || (file.ExpireAt < time.Now().Unix() && !file.UnlimitedTime) {
+				return nil, false
+			}
+			// Re-emit the token so cookie-based clients keep the cookie in
+			// sync with the sliding lease expiry.
+			downloadlease.WriteToken(w, file.Id, existing.Token, manager.TTL(), configuration.UsesHttps())
+			return existing, true
+		}
+		// The token is unknown, expired or bound to a different client. It
+		// must not grant access to this request; authorize a fresh lease.
+	}
+
+	// New logical download: re-check expiry against the durable counters.
+	if recheckExpiry {
+		file.DownloadsRemaining = database.GetDownloadsRemaining(file.Id)
+	}
+	if IsExpiredFile(file, time.Now().Unix()) {
+		return nil, false
+	}
+
+	// Atomic conditional occupation: fails if the persisted remaining count
+	// is zero (including a race with another process or a restart).
+	if !database.TryConsumeDownload(file.Id) {
+		return nil, false
+	}
+	file.DownloadsRemaining = file.DownloadsRemaining - 1
+	file.DownloadCount = file.DownloadCount + 1
+
+	lease := manager.Acquire(file.Id, clientKey, file.SizeBytes)
+	downloadlease.WriteToken(w, file.Id, lease.Token, manager.TTL(), configuration.UsesHttps())
+	go sse.PublishDownloadCount(file)
+	return lease, true
 }
 
 // Returns the filename if unique or a new filename in the format "Name (x).ext"
@@ -817,6 +960,9 @@ func FileExists(file models.File, dataDir string) bool {
 // If the parameter periodic is true, this function is recursive and calls itself every hour.
 func CleanUp(periodic bool) {
 	downloadstatus.Clean()
+	// Reconcile expired download leases: completed leases are settled,
+	// incomplete ones release their occupied quota.
+	downloadlease.ReapExpired()
 	timeNow := time.Now().Unix()
 	wasItemDeleted := false
 	for key, element := range database.GetAllMetadata() {

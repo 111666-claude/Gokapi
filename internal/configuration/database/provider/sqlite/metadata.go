@@ -177,6 +177,28 @@ func (p DatabaseProvider) GetDownloadsRemaining(id string) int {
 	return downloadsRemaining
 }
 
+// TryConsumeDownload atomically occupies one download quota of a limited
+// file. The conditional WHERE clause makes the occupation safe across
+// concurrent requests and process restarts: the update only succeeds while
+// DownloadsRemaining is greater than zero.
+func (p DatabaseProvider) TryConsumeDownload(id string) bool {
+	result, err := p.sqliteDb.Exec(`UPDATE FileMetaData SET DownloadCount = DownloadCount + 1,
+                        DownloadsRemaining = DownloadsRemaining - 1
+                        WHERE Id = ? AND UnlimitedDownloads = 0 AND DownloadsRemaining > 0`, id)
+	helper.Check(err)
+	rowsAffected, err := result.RowsAffected()
+	helper.Check(err)
+	return rowsAffected == 1
+}
+
+// RefundDownload returns one previously occupied download quota to a limited
+// file. It is only invoked once per expired, incomplete lease.
+func (p DatabaseProvider) RefundDownload(id string) {
+	_, err := p.sqliteDb.Exec(`UPDATE FileMetaData SET DownloadsRemaining = DownloadsRemaining + 1
+                        WHERE Id = ? AND UnlimitedDownloads = 0`, id)
+	helper.Check(err)
+}
+
 // DeleteMetaData deletes information about a file
 func (p DatabaseProvider) DeleteMetaData(id string) {
 	_, err := p.sqliteDb.Exec("DELETE FROM FileMetaData WHERE Id = ?", id)

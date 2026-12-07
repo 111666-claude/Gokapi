@@ -88,6 +88,10 @@ Available environment variables
 +-------------------------------------+----------------------------------------------------------------------------------------+-----------------+-----------------------------+
 | GOKAPI_DISABLE_DOCKER_TRUSTED_PROXY | Disables automatically adding Docker subnet to trusted proxies, if set to true         | No              | false                       |
 +-------------------------------------+----------------------------------------------------------------------------------------+-----------------+-----------------------------+
+| GOKAPI_DOWNLOAD_LEASE_TTL_SECONDS   | Sets the idle lifetime in seconds of a short-lived download lease for files with a     | No              | 600                         |
+|                                     | limited number of downloads. Range requests and resume retries presenting the same     |                 |                             |
+|                                     | lease do not consume additional downloads. Value must be 1 or greater                  |                 |                             |
++-------------------------------------+----------------------------------------------------------------------------------------+-----------------+-----------------------------+
 | GOKAPI_ENABLE_HOTLINK_VIDEOS        | Allow hotlinking of videos. Note: Due to buffering, playing a video might count as     | No              | false                       |
 |                                     |                                                                                        |                 |                             |
 |                                     | multiple downloads. It is only recommended to use video hotlinking for uploads with    |                 |                             |

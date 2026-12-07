@@ -632,7 +632,7 @@ func apiDownloadSingle(w http.ResponseWriter, r requestParser, user models.User,
 	if !ok {
 		panic("invalid parameter passed")
 	}
-	file, statusCode, errCode, errMessage := checkDownloadAllowed(request.Id, user)
+	file, statusCode, errCode, errMessage := checkDownloadAllowed(request.Id, user, request.WebRequest)
 	if statusCode != 0 {
 		w.Header().Set("Content-Type", "application/json; charset=UTF-8")
 		sendError(w, statusCode, errCode, errMessage)
@@ -681,7 +681,7 @@ func apiDownloadZip(w http.ResponseWriter, r requestParser, user models.User, _ 
 		}
 	} else {
 		for _, fileId := range request.Ids {
-			file, statusCode, errCode, errMessage := checkDownloadAllowed(fileId, user)
+			file, statusCode, errCode, errMessage := checkDownloadAllowed(fileId, user, request.WebRequest)
 			if statusCode != 0 {
 				w.Header().Set("Content-Type", "application/json; charset=UTF-8")
 				sendError(w, statusCode, errCode, errMessage)
@@ -703,8 +703,10 @@ func apiDownloadZip(w http.ResponseWriter, r requestParser, user models.User, _ 
 	createAndOutputPresignedUrl(requestedFileIds, w, request.Filename)
 }
 
-func checkDownloadAllowed(fileId string, user models.User) (models.File, int, int, string) {
-	file, ok := storage.GetFile(fileId)
+func checkDownloadAllowed(fileId string, user models.User, r *http.Request) (models.File, int, int, string) {
+	// Lease-aware resolution allows Range/resume requests of an active lease
+	// to continue even after the file's last quota was occupied by that lease.
+	file, ok := storage.GetDownloadFile(fileId, r)
 	if !ok {
 		return models.File{}, http.StatusNotFound, errorcodes.NotFound, "file not found"
 	}
