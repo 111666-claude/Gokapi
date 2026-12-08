@@ -1386,6 +1386,150 @@
         }
       }
     },
+    "/files/migrate": {
+      "post": {
+        "tags": [
+          "files"
+        ],
+        "summary": "Migrates a locally stored file to object storage",
+        "description": "This API call starts a background, retryable migration of a single file from local storage to the configured object storage. The file is copied in fixed-size chunks and verified by a byte digest read-back; the storage pointer is only switched atomically after verification, so concurrent downloads never read a partial object and the download link, password and remaining downloads are unchanged. On failure or cancellation the file stays on local storage. Requires API permission EDIT and administrator rights. To migrate a file that was not uploaded by the user, the user needs to have the user permission DELETE",
+        "operationId": "migrate",
+        "security": [
+          {
+            "apikey": [
+              "EDIT"
+            ]
+          }
+        ],
+        "parameters": [
+          {
+            "name": "id",
+            "in": "header",
+            "description": "The ID of the locally stored file to migrate",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Migration started",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MigrationStatus"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "File is already stored remotely, scheduled for deletion or object storage is not available"
+          },
+          "401": {
+            "description": "Invalid API key provided for authentication or API key does not have the required permission"
+          },
+          "404": {
+            "description": "Invalid ID supplied"
+          },
+          "409": {
+            "description": "A migration for this file is already in progress"
+          }
+        }
+      }
+    },
+    "/files/migrate/cancel": {
+      "post": {
+        "tags": [
+          "files"
+        ],
+        "summary": "Cancels a running file migration",
+        "description": "This API call cancels a migration started with /files/migrate. The copy stops at the next chunk and the metadata storage pointer is never switched, so downloads continue from the local source. Requires API permission EDIT and administrator rights. To cancel the migration of a file that was not uploaded by the user, the user needs to have the user permission DELETE",
+        "operationId": "cancelMigration",
+        "security": [
+          {
+            "apikey": [
+              "EDIT"
+            ]
+          }
+        ],
+        "parameters": [
+          {
+            "name": "id",
+            "in": "header",
+            "description": "The ID of the file whose migration is cancelled",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Migration cancelled",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MigrationStatus"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Invalid API key provided for authentication or API key does not have the required permission"
+          },
+          "404": {
+            "description": "No active migration found for this file"
+          }
+        }
+      }
+    },
+    "/files/migrate/status": {
+      "post": {
+        "tags": [
+          "files"
+        ],
+        "summary": "Returns the status of a file migration",
+        "description": "This API call returns the current state, attempt number and byte progress of a migration started with /files/migrate. Requires API permission VIEW and administrator rights. To query the migration of a file that was not uploaded by the user, the user needs to have the user permission LIST",
+        "operationId": "migrationStatus",
+        "security": [
+          {
+            "apikey": [
+              "VIEW"
+            ]
+          }
+        ],
+        "parameters": [
+          {
+            "name": "id",
+            "in": "header",
+            "description": "The ID of the file whose migration status is requested",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Operation successful",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MigrationStatus"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Invalid API key provided for authentication or API key does not have the required permission"
+          },
+          "404": {
+            "description": "Invalid ID supplied"
+          }
+        }
+      }
+    },
     "/auth/create": {
       "post": {
         "tags": [
@@ -2511,6 +2655,53 @@
         },
         "description": "UploadResult is the struct used for the result after an upload",
         "x-go-package": "Gokapi/internal/models"
+      },
+      "MigrationStatus": {
+        "type": "object",
+        "properties": {
+          "Result": {
+            "type": "string",
+            "example": "OK"
+          },
+          "FileId": {
+            "type": "string",
+            "description": "The ID of the migrated file",
+            "example": "Wzol7LyY2QVczXynJtVo"
+          },
+          "State": {
+            "type": "string",
+            "description": "Current phase of the migration: idle, copying, verifying, switching, completed, failed or cancelled",
+            "example": "copying"
+          },
+          "Attempt": {
+            "type": "integer",
+            "description": "Zero-based number of the current or last attempt",
+            "example": 0
+          },
+          "MaxAttempts": {
+            "type": "integer",
+            "description": "Total number of attempts before the migration gives up",
+            "example": 3
+          },
+          "BytesCopied": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Bytes already copied in the current attempt",
+            "example": 1048576
+          },
+          "TotalBytes": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Size of the local source file in bytes",
+            "example": 20971520
+          },
+          "ErrorMessage": {
+            "type": "string",
+            "description": "Error of the last failed attempt, if any"
+          }
+        },
+        "description": "MigrationStatus describes the progress of a single-file migration from local to object storage",
+        "x-go-package": "Gokapi/internal/storage/migration"
       },
       "NewApiKey": {
         "type": "object",

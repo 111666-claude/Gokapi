@@ -490,6 +490,81 @@ func (p *paramFilesRestore) New() requestParser {
 	return &paramFilesRestore{}
 }
 
+// ParseRequest reads r and saves the passed header values in the paramFilesMigrate struct
+// In the end, ProcessParameter() is called
+func (p *paramFilesMigrate) ParseRequest(r *http.Request) error {
+	var err error
+	var exists bool
+	p.foundHeaders = make(map[string]bool)
+
+	// RequestParser header value "id", required: true
+	exists, err = checkHeaderExists(r, "id", true, true)
+	if err != nil {
+		return err
+	}
+	p.foundHeaders["id"] = exists
+	if exists {
+		p.Id = r.Header.Get("id")
+	}
+
+	return p.ProcessParameter(r)
+}
+
+// New returns a new instance of paramFilesMigrate struct
+func (p *paramFilesMigrate) New() requestParser {
+	return &paramFilesMigrate{}
+}
+
+// ParseRequest reads r and saves the passed header values in the paramFilesMigrateCancel struct
+// In the end, ProcessParameter() is called
+func (p *paramFilesMigrateCancel) ParseRequest(r *http.Request) error {
+	var err error
+	var exists bool
+	p.foundHeaders = make(map[string]bool)
+
+	// RequestParser header value "id", required: true
+	exists, err = checkHeaderExists(r, "id", true, true)
+	if err != nil {
+		return err
+	}
+	p.foundHeaders["id"] = exists
+	if exists {
+		p.Id = r.Header.Get("id")
+	}
+
+	return p.ProcessParameter(r)
+}
+
+// New returns a new instance of paramFilesMigrateCancel struct
+func (p *paramFilesMigrateCancel) New() requestParser {
+	return &paramFilesMigrateCancel{}
+}
+
+// ParseRequest reads r and saves the passed header values in the paramFilesMigrateStatus struct
+// In the end, ProcessParameter() is called
+func (p *paramFilesMigrateStatus) ParseRequest(r *http.Request) error {
+	var err error
+	var exists bool
+	p.foundHeaders = make(map[string]bool)
+
+	// RequestParser header value "id", required: true
+	exists, err = checkHeaderExists(r, "id", true, true)
+	if err != nil {
+		return err
+	}
+	p.foundHeaders["id"] = exists
+	if exists {
+		p.Id = r.Header.Get("id")
+	}
+
+	return p.ProcessParameter(r)
+}
+
+// New returns a new instance of paramFilesMigrateStatus struct
+func (p *paramFilesMigrateStatus) New() requestParser {
+	return &paramFilesMigrateStatus{}
+}
+
 // ParseRequest reads r and saves the passed header values in the paramAuthCreate struct
 // In the end, ProcessParameter() is called
 func (p *paramAuthCreate) ParseRequest(r *http.Request) error {

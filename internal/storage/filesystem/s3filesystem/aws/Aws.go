@@ -108,6 +108,54 @@ func Upload(input io.Reader, file models.File) (string, error) {
 	return result.Location, nil
 }
 
+// UploadStream uploads a file to AWS using the given context and a fixed part size for
+// the multipart uploader. It is used by the storage migration: a fixed part size keeps
+// memory usage bounded for very large files, and cancelling the context aborts an
+// in-progress copy. Re-uploading the same key overwrites any object left by a failed
+// attempt.
+//
+// The SDK's own request retries are disabled: the migration engine performs the full
+// copy+verify cycle on every retry, which gives a single, observable retry budget and
+// ensures a half-written object is never treated as success.
+func UploadStream(ctx context.Context, input io.Reader, file models.File, partSize int64) error {
+	sess := createSession()
+	// Disable the SDK's own request retries: the migration engine performs the full
+	// copy+verify cycle on every retry, which gives a single, observable retry budget
+	// and ensures a half-written object is never treated as success.
+	sess.Config.MaxRetries = aws.Int(0)
+	uploader := s3manager.NewUploader(sess, func(u *s3manager.Uploader) {
+		if partSize >= s3manager.MinUploadPartSize {
+			u.PartSize = partSize
+		}
+	})
+	_, err := uploader.UploadWithContext(ctx, &s3manager.UploadInput{
+		Bucket: aws.String(file.AwsBucket),
+		Key:    aws.String(file.SHA1),
+		Body:   input,
+	})
+	return err
+}
+
+// GetObjectStream streams an object from AWS. It is used by the storage migration to
+// read the complete object back for byte-level verification, proving that every byte is
+// retrievable rather than only that the object exists.
+func GetObjectStream(ctx context.Context, file models.File) (io.ReadCloser, int64, error) {
+	sess := createSession()
+	s3svc := s3.New(sess)
+	obj, err := s3svc.GetObjectWithContext(ctx, &s3.GetObjectInput{
+		Bucket: aws.String(file.AwsBucket),
+		Key:    aws.String(file.SHA1),
+	})
+	if err != nil {
+		return nil, 0, err
+	}
+	size := int64(0)
+	if obj.ContentLength != nil {
+		size = *obj.ContentLength
+	}
+	return obj.Body, size, nil
+}
+
 // download downloads a file from AWS, used for testing
 func download(writer io.WriterAt, file models.File) (int64, error) {
 	sess := createSession()

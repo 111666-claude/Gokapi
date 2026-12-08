@@ -3,6 +3,7 @@
 package aws
 
 import (
+	"context"
 	"errors"
 	"io"
 	"net/http"
@@ -41,6 +42,16 @@ func AddBucketName(file *models.File) {
 // Upload uploads a file to AWS
 func Upload(input io.Reader, file models.File) (string, error) {
 	return "", errors.New(errorString)
+}
+
+// UploadStream uploads a file to AWS using the given context
+func UploadStream(_ context.Context, _ io.Reader, _ models.File, _ int64) error {
+	return errors.New(errorString)
+}
+
+// GetObjectStream streams an object from AWS
+func GetObjectStream(_ context.Context, _ models.File) (io.ReadCloser, int64, error) {
+	return nil, 0, errors.New(errorString)
 }
 
 // Download downloads a file from AWS

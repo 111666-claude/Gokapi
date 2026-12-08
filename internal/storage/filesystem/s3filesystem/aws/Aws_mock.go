@@ -4,12 +4,14 @@ package aws
 
 import (
 	"bytes"
+	"context"
 	"errors"
 	"io"
 	"net/http"
 	"os"
 	"strconv"
 	"strings"
+	"sync"
 
 	"github.com/forceu/gokapi/internal/models"
 	"github.com/forceu/gokapi/internal/webserver/headers"
@@ -18,6 +20,11 @@ import (
 var uploadedFiles []models.File
 var isCorrectLogin bool
 var awsConfig models.AwsConfig
+
+// mockObjects stores the actual bytes uploaded via UploadStream, keyed by object key,
+// so that migration verification can read objects back.
+var mockObjects map[string][]byte
+var mockObjectsMu sync.RWMutex
 
 const (
 	region     = "mock-region-1"
@@ -111,6 +118,56 @@ func Upload(input io.Reader, file models.File) (string, error) {
 	return "", nil
 }
 
+// UploadStream uploads a file to AWS using the given context. The mock stores the
+// uploaded bytes in memory so that migration verification tests can read the object
+// back and compare digests.
+func UploadStream(ctx context.Context, input io.Reader, file models.File, _ int64) error {
+	if !isValidCredentials() {
+		return errors.New("invalid credentials / invalid bucket / invalid region")
+	}
+	data, err := io.ReadAll(&ctxReader{ctx: ctx, reader: input})
+	if err != nil {
+		return err
+	}
+	mockObjectsMu.Lock()
+	defer mockObjectsMu.Unlock()
+	if mockObjects == nil {
+		mockObjects = make(map[string][]byte)
+	}
+	mockObjects[file.SHA1] = data
+	if !isUploaded(file) {
+		uploadedFiles = append(uploadedFiles, file)
+	}
+	return nil
+}
+
+// GetObjectStream streams an object from AWS
+func GetObjectStream(ctx context.Context, file models.File) (io.ReadCloser, int64, error) {
+	if !isValidCredentials() {
+		return nil, 0, errors.New("invalid credentials / invalid bucket / invalid region")
+	}
+	mockObjectsMu.RLock()
+	data, ok := mockObjects[file.SHA1]
+	mockObjectsMu.RUnlock()
+	if !ok {
+		return nil, 0, errors.New("file not found")
+	}
+	return io.NopCloser(&ctxReader{ctx: ctx, reader: bytes.NewReader(data)}), int64(len(data)), nil
+}
+
+// ctxReader aborts reads when the context is cancelled
+type ctxReader struct {
+	ctx    context.Context
+	reader io.Reader
+}
+
+func (r *ctxReader) Read(buf []byte) (int, error) {
+	if err := r.ctx.Err(); err != nil {
+		return 0, err
+	}
+	return r.reader.Read(buf)
+}
+
 // Download downloads a file from AWS
 func download(writer io.WriterAt, file models.File) (int64, error) {
 	if !isValidCredentials() {
@@ -180,6 +237,12 @@ func FileExists(file models.File) (bool, int64, error) {
 	if !isValidCredentials() {
 		return false, 0, errors.New("invalid credentials / invalid bucket / invalid region")
 	}
+	mockObjectsMu.RLock()
+	data, hasBytes := mockObjects[file.SHA1]
+	mockObjectsMu.RUnlock()
+	if hasBytes {
+		return true, int64(len(data)), nil
+	}
 	if !isUploaded(file) {
 		return false, 0, nil
 	}
@@ -200,6 +263,10 @@ func DeleteObject(file models.File) (bool, error) {
 		}
 	}
 	uploadedFiles = buffer
+
+	mockObjectsMu.Lock()
+	delete(mockObjects, file.SHA1)
+	mockObjectsMu.Unlock()
 
 	return true, nil
 }

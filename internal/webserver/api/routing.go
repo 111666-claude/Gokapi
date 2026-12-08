@@ -129,6 +129,27 @@ var routes = []apiRoute{
 		RequestParser: &paramFilesRestore{},
 	},
 	{
+		Url:           "/files/migrate",
+		ApiPerm:       models.ApiPermEdit,
+		AdminOnly:     true,
+		execution:     apiMigrateFile,
+		RequestParser: &paramFilesMigrate{},
+	},
+	{
+		Url:           "/files/migrate/cancel",
+		ApiPerm:       models.ApiPermEdit,
+		AdminOnly:     true,
+		execution:     apiCancelFileMigration,
+		RequestParser: &paramFilesMigrateCancel{},
+	},
+	{
+		Url:           "/files/migrate/status",
+		ApiPerm:       models.ApiPermView,
+		AdminOnly:     true,
+		execution:     apiFileMigrationStatus,
+		RequestParser: &paramFilesMigrateStatus{},
+	},
+	{
 		Url:           "/auth/create",
 		ApiPerm:       models.ApiPermApiMod,
 		execution:     apiCreateApiKey,
@@ -462,6 +483,27 @@ type paramFilesRestore struct {
 }
 
 func (p *paramFilesRestore) ProcessParameter(_ *http.Request) error { return nil }
+
+type paramFilesMigrate struct {
+	Id           string `header:"id" required:"true"`
+	foundHeaders map[string]bool
+}
+
+func (p *paramFilesMigrate) ProcessParameter(_ *http.Request) error { return nil }
+
+type paramFilesMigrateCancel struct {
+	Id           string `header:"id" required:"true"`
+	foundHeaders map[string]bool
+}
+
+func (p *paramFilesMigrateCancel) ProcessParameter(_ *http.Request) error { return nil }
+
+type paramFilesMigrateStatus struct {
+	Id           string `header:"id" required:"true"`
+	foundHeaders map[string]bool
+}
+
+func (p *paramFilesMigrateStatus) ProcessParameter(_ *http.Request) error { return nil }
 
 type paramAuthCreate struct {
 	FriendlyName     string `header:"friendlyName"`

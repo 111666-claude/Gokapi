@@ -22,6 +22,7 @@ import (
 	"github.com/forceu/gokapi/internal/storage/chunking"
 	"github.com/forceu/gokapi/internal/storage/chunking/chunkreservation"
 	"github.com/forceu/gokapi/internal/storage/filerequest"
+	"github.com/forceu/gokapi/internal/storage/migration"
 	"github.com/forceu/gokapi/internal/storage/presign"
 	"github.com/forceu/gokapi/internal/webserver/api/mutex/apimutex"
 	"github.com/forceu/gokapi/internal/webserver/api/mutex/e2emutex"
@@ -384,6 +385,116 @@ func apiRestoreFile(w http.ResponseWriter, r requestParser, user models.User, _ 
 	}
 	logging.LogRestore(file, user)
 	outputFileJson(w, file)
+}
+
+// apiMigrateFile starts a background migration of a locally stored file to object
+// storage. The download link, password and remaining downloads are unchanged and
+// downloads keep reading from the local source until the verified pointer switch.
+func apiMigrateFile(w http.ResponseWriter, r requestParser, user models.User, _ models.ApiKey) {
+	request, ok := r.(*paramFilesMigrate)
+	if !ok {
+		panic("invalid parameter passed")
+	}
+	file, ok := database.GetMetaDataById(request.Id)
+	if !ok {
+		sendError(w, http.StatusNotFound, errorcodes.NotFound, "Invalid file ID provided.")
+		return
+	}
+	if file.UserId != user.Id && !user.HasPermission(models.UserPermDeleteOtherUploads) {
+		sendError(w, http.StatusUnauthorized, errorcodes.NoPermission, "No permission to migrate this file")
+		return
+	}
+	if file.IsPendingForDeletion() {
+		sendError(w, http.StatusBadRequest, errorcodes.InvalidUserInput,
+			"File is scheduled for deletion and cannot be migrated")
+		return
+	}
+	err := storage.StartFileMigration(request.Id)
+	if err != nil {
+		switch {
+		case errors.Is(err, storage.ErrMigrationAlreadyRunning):
+			sendError(w, http.StatusConflict, errorcodes.AlreadyExists,
+				"A migration for this file is already in progress")
+		case errors.Is(err, storage.ErrMigrationInvalidArgument):
+			sendError(w, http.StatusBadRequest, errorcodes.InvalidUserInput,
+				"File is already stored remotely or object storage is not available")
+		default:
+			sendError(w, http.StatusInternalServerError, errorcodes.InternalServer, err.Error())
+		}
+		return
+	}
+	outputMigrationStatusJson(w, storage.GetMigrationStatus(request.Id))
+}
+
+// apiCancelFileMigration cancels a running migration. On failure or cancellation the
+// metadata keeps pointing at the local source, so downloads continue unchanged.
+func apiCancelFileMigration(w http.ResponseWriter, r requestParser, user models.User, _ models.ApiKey) {
+	request, ok := r.(*paramFilesMigrateCancel)
+	if !ok {
+		panic("invalid parameter passed")
+	}
+	file, ok := database.GetMetaDataById(request.Id)
+	if !ok {
+		sendError(w, http.StatusNotFound, errorcodes.NotFound, "Invalid file ID provided.")
+		return
+	}
+	if file.UserId != user.Id && !user.HasPermission(models.UserPermDeleteOtherUploads) {
+		sendError(w, http.StatusUnauthorized, errorcodes.NoPermission, "No permission to cancel this migration")
+		return
+	}
+	if !storage.CancelFileMigration(request.Id) {
+		sendError(w, http.StatusNotFound, errorcodes.NotFound, "No active migration found for this file")
+		return
+	}
+	outputMigrationStatusJson(w, storage.GetMigrationStatus(request.Id))
+}
+
+// apiFileMigrationStatus returns the current migration state of a file.
+func apiFileMigrationStatus(w http.ResponseWriter, r requestParser, user models.User, _ models.ApiKey) {
+	request, ok := r.(*paramFilesMigrateStatus)
+	if !ok {
+		panic("invalid parameter passed")
+	}
+	file, ok := database.GetMetaDataById(request.Id)
+	if !ok {
+		sendError(w, http.StatusNotFound, errorcodes.NotFound, "Invalid file ID provided.")
+		return
+	}
+	if file.UserId != user.Id && !user.HasPermission(models.UserPermListOtherUploads) {
+		sendError(w, http.StatusUnauthorized, errorcodes.NoPermission, "No permission to view this migration")
+		return
+	}
+	outputMigrationStatusJson(w, storage.GetMigrationStatus(request.Id))
+}
+
+// migrationStatusOutput is the JSON representation returned by the migration endpoints.
+type migrationStatusOutput struct {
+	Result       string `json:"Result"`
+	FileId       string `json:"FileId"`
+	State        string `json:"State"`
+	Attempt      int    `json:"Attempt"`
+	MaxAttempts  int    `json:"MaxAttempts"`
+	BytesCopied  int64  `json:"BytesCopied"`
+	TotalBytes   int64  `json:"TotalBytes"`
+	ErrorMessage string `json:"ErrorMessage,omitempty"`
+}
+
+func outputMigrationStatusJson(w http.ResponseWriter, status migration.Status) {
+	output := migrationStatusOutput{
+		Result:      "OK",
+		FileId:      status.FileId,
+		State:       status.State.String(),
+		Attempt:     status.Attempt,
+		MaxAttempts: status.MaxAttempts,
+		BytesCopied: status.BytesCopied,
+		TotalBytes:  status.TotalBytes,
+	}
+	if status.Err != nil {
+		output.ErrorMessage = status.Err.Error()
+	}
+	outputBytes, err := json.Marshal(output)
+	helper.Check(err)
+	_, _ = w.Write(outputBytes)
 }
 
 func apiChunkAdd(w http.ResponseWriter, r requestParser, _ models.User, _ models.ApiKey) {
