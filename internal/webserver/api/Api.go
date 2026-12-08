@@ -53,14 +53,21 @@ func Process(w http.ResponseWriter, r *http.Request) {
 	}
 	var user models.User
 	var apiKey models.ApiKey
-	user, apiKey, ok = isAuthorisedForApi(r, routing)
-	if !ok {
-		sendError(w, http.StatusUnauthorized, errorcodes.InvalidApiKey, "Unauthorized")
-		return
-	}
-	if routing.AdminOnly && !user.IsAdmin() {
-		sendError(w, http.StatusUnauthorized, errorcodes.AdminOnly, "Unauthorized")
-		return
+	if routing.ReceiptAuth {
+		// Receipt endpoints are authenticated by the opaque receipt token
+		// itself, which is validated inside the handler. No API key and no
+		// owner session is required, so the visitor can only query the one
+		// submission the receipt belongs to.
+	} else {
+		user, apiKey, ok = isAuthorisedForApi(r, routing)
+		if !ok {
+			sendError(w, http.StatusUnauthorized, errorcodes.InvalidApiKey, "Unauthorized")
+			return
+		}
+		if routing.AdminOnly && !user.IsAdmin() {
+			sendError(w, http.StatusUnauthorized, errorcodes.AdminOnly, "Unauthorized")
+			return
+		}
 	}
 	if routing.RequestParser == nil {
 		routing.Continue(w, nil, user, apiKey)
@@ -76,7 +83,9 @@ func Process(w http.ResponseWriter, r *http.Request) {
 }
 
 func parseRequestUrl(r *http.Request) string {
-	return strings.Replace(r.URL.String(), "/api", "", 1)
+	// Use the URL path (not r.URL.String(), which includes the query string)
+	// so routes match even when parameters are supplied via the query string.
+	return strings.Replace(r.URL.Path, "/api", "", 1)
 }
 
 func apiEditFile(w http.ResponseWriter, r requestParser, user models.User, _ models.ApiKey) {
@@ -532,15 +541,7 @@ func apiChunkUploadRequestComplete(w http.ResponseWriter, r requestParser, user 
 		sendError(w, status, errorCode, errorMsg)
 		return
 	}
-	uploadParams := fileupload.CreateUploadConfig(0,
-		0, "", true, true,
-		false, request.FileSize, fileRequest.Id)
-	if request.IsNonBlocking {
-		go doBlockingPartCompleteChunk(nil, request.Uuid, request.FileHeader, user, uploadParams)
-		_, _ = io.WriteString(w, "{\"result\":\"OK\"}")
-		return
-	}
-	doBlockingPartCompleteChunk(w, request.Uuid, request.FileHeader, user, uploadParams)
+	completeFileRequestSubmission(w, request, fileRequest, user)
 }
 
 func apiVersionInfo(w http.ResponseWriter, _ requestParser, _ models.User, _ models.ApiKey) {

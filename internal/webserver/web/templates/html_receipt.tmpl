@@ -1,0 +1,173 @@
+{{define "receipt"}}{{template "header" .}}
+
+<main style="margin-top: 2rem">
+  <div class="row justify-content-center">
+    <div class="col-lg-7">
+      <div class="card bg-dark text-white">
+        <div class="card-body">
+          <h3 class="card-title text-center mb-1">Submission receipt</h3>
+          <p class="text-center text-white-50 mb-4">Save this receipt to check whether your material was delivered. It identifies exactly one submission and nothing else.</p>
+
+          <div id="receiptLoading" class="text-center my-4">
+            <div class="spinner-border text-light" role="status">
+              <span class="visually-hidden">Checking…</span>
+            </div>
+            <p class="mt-2 mb-0" id="receiptLoadingText">Checking receipt status…</p>
+          </div>
+
+          <div id="receiptDetails" style="display:none">
+            <div class="info-box">
+              <h6>Status</h6>
+              <p class="mb-0"><span id="receiptBadge" class="badge fs-6"></span></p>
+            </div>
+            <div class="info-box" id="receiptFileBox" style="display:none">
+              <h6>Submitted file</h6>
+              <p class="mb-0"><i class="bi bi-file-earmark-text"></i> <span id="receiptFileName"></span></p>
+              <p class="text-white-50 small mb-0">File identity: <code id="receiptFileId"></code></p>
+            </div>
+            <div class="info-box">
+              <h6>Your opaque receipt</h6>
+              <div class="input-group">
+                <input type="text" class="form-control" id="receiptTokenInput" readonly value="{{.ReceiptToken}}" aria-label="Receipt token">
+                <button class="btn btn-outline-light" type="button" id="copyReceiptBtn">Copy</button>
+              </div>
+            </div>
+            <div class="info-box" id="receiptMessageBox" style="display:none">
+              <p class="mb-0" id="receiptMessage"></p>
+            </div>
+            <p class="small text-white-50 mt-3 mb-0">
+              This receipt can only query the status of this single submission. It does not grant access to the upload owner's file list or to any other submission.
+              If the file request is revoked, the receipt becomes invalid immediately.
+            </p>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+</main>
+
+<script>
+(function () {
+  const RECEIPT_TOKEN = "{{.ReceiptToken}}";
+  const loading = document.getElementById('receiptLoading');
+  const loadingText = document.getElementById('receiptLoadingText');
+  const details = document.getElementById('receiptDetails');
+  const badge = document.getElementById('receiptBadge');
+  const fileBox = document.getElementById('receiptFileBox');
+  const fileName = document.getElementById('receiptFileName');
+  const fileId = document.getElementById('receiptFileId');
+  const messageBox = document.getElementById('receiptMessageBox');
+  const message = document.getElementById('receiptMessage');
+  const tokenInput = document.getElementById('receiptTokenInput');
+  const copyBtn = document.getElementById('copyReceiptBtn');
+  let polls = 0;
+  const MAX_POLLS = 90; // 3 minutes at 2s intervals
+
+  function showDetails() {
+    loading.style.display = 'none';
+    details.style.display = '';
+  }
+
+  function setBadge(text, classes) {
+    badge.textContent = text;
+    badge.className = 'badge fs-6 ' + classes;
+  }
+
+  function showMessage(text) {
+    message.textContent = text;
+    messageBox.style.display = '';
+  }
+
+  function scheduleNext() {
+    polls++;
+    if (polls < MAX_POLLS) {
+      setTimeout(pollStatus, 2000);
+    } else {
+      setBadge('Still processing', 'bg-warning text-dark');
+      showMessage('The finalisation is taking longer than expected. You can reopen this receipt page later with the saved link.');
+    }
+  }
+
+  async function pollStatus() {
+    try {
+      const response = await fetch('./api/uploadrequest/receipt', {
+        method: 'GET',
+        headers: { 'receipt': RECEIPT_TOKEN },
+        cache: 'no-store'
+      });
+
+      if (response.status === 404) {
+        showDetails();
+        setBadge('Invalid or revoked', 'bg-danger');
+        fileBox.style.display = 'none';
+        showMessage('This receipt is unknown, has expired, or the file request was revoked by the owner. It can no longer be used.');
+        return;
+      }
+      if (!response.ok) {
+        loadingText.textContent = 'Could not check status (HTTP ' + response.status + '), retrying…';
+        scheduleNext();
+        return;
+      }
+
+      const data = await response.json();
+      showDetails();
+      if (data.Receipt) {
+        tokenInput.value = data.Receipt;
+      }
+
+      if (data.Status === 'completed') {
+        setBadge('Completed', 'bg-success');
+        if (data.FileName) {
+          fileName.textContent = data.FileName;
+          fileBox.style.display = '';
+        }
+        if (data.FileId) {
+          fileId.textContent = data.FileId;
+        }
+        showMessage('Your upload was completed successfully and the file was delivered to the file request owner.');
+        return;
+      }
+      if (data.Status === 'failed') {
+        setBadge('Failed', 'bg-danger');
+        fileBox.style.display = 'none';
+        showMessage('The upload could not be completed. Please open the upload link again and submit the file once more.');
+        return;
+      }
+      if (data.Status === 'expired') {
+        setBadge('Expired', 'bg-secondary');
+        fileBox.style.display = 'none';
+        showMessage('This receipt or its submission has expired and is no longer available.');
+        return;
+      }
+
+      // pending
+      setBadge('Processing', 'bg-warning text-dark');
+      fileBox.style.display = 'none';
+      showMessage('The server is still finalising your upload. This page updates automatically.');
+      scheduleNext();
+    } catch (err) {
+      loadingText.textContent = 'Network error while checking status, retrying…';
+      scheduleNext();
+    }
+  }
+
+  copyBtn.addEventListener('click', async () => {
+    try {
+      await navigator.clipboard.writeText(tokenInput.value);
+    } catch (e) {
+      tokenInput.select();
+      document.execCommand('copy');
+    }
+    const original = copyBtn.textContent;
+    copyBtn.textContent = 'Copied';
+    setTimeout(() => { copyBtn.textContent = original; }, 1500);
+  });
+
+  pollStatus();
+})();
+</script>
+
+{{ template "pagename" "Receipt"}}
+{{ template "customjs" .}}
+{{ template "footer"}}
+{{end}}

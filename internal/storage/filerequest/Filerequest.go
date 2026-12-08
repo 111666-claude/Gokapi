@@ -8,6 +8,7 @@ import (
 	"github.com/forceu/gokapi/internal/helper"
 	"github.com/forceu/gokapi/internal/models"
 	"github.com/forceu/gokapi/internal/storage"
+	"github.com/forceu/gokapi/internal/storage/receipt"
 )
 
 // New creates a new file request object. It is not stored yet,
@@ -46,8 +47,11 @@ func GetAll() []models.FileRequest {
 	return result
 }
 
-// Delete all files associated with a file request and the request itself
+// Delete all files associated with a file request and the request itself.
+// Revoking (deleting) the request also immediately invalidates every
+// submission receipt that was issued to its visitors.
 func Delete(request models.FileRequest) {
+	receipt.InvalidateByFileRequest(request.Id)
 	files := GetAllFiles(request)
 	storage.DeleteFiles(files, true)
 	database.DeleteFileRequest(request)

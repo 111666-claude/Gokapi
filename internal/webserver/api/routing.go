@@ -21,6 +21,7 @@ type apiRoute struct {
 	IsFileRequestApi bool                 // True if the endpoint is used for public uploads
 	AdminOnly        bool                 // True if the endpoint requires admin/superadmin permissions
 	NoJsonResponse   bool                 // True if the endpoint does not always return a JSON response
+	ReceiptAuth      bool                 // True if the endpoint is authenticated by an opaque submission receipt instead of an API key
 	ApiPerm          models.ApiPermission // Required permission to access the endpoint
 	RequestParser    requestParser        // Parser for the supplied parameters
 	execution        apiFunc              // Execution function for the endpoint
@@ -234,6 +235,13 @@ var routes = []apiRoute{
 		IsFileRequestApi: true,
 		execution:        apiChunkUnreserve,
 		RequestParser:    &paramChunkUnreserve{},
+	},
+	{
+		Url:           "/uploadrequest/receipt",
+		ApiPerm:       models.ApiPermNone,
+		ReceiptAuth:   true,
+		execution:     apiUploadRequestReceiptStatus,
+		RequestParser: &paramUploadRequestReceipt{},
 	},
 	{
 		Url:           "/logs/delete",
@@ -766,6 +774,33 @@ func (p *paramChunkUploadRequestComplete) ProcessParameter(_ *http.Request) erro
 		Filename:    p.FileName,
 		ContentType: p.ContentType,
 		Size:        p.FileSize,
+	}
+	return nil
+}
+
+type paramUploadRequestReceipt struct {
+	// Receipt is the opaque one-time receipt token issued after a successful
+	// file-request submission. It is usually sent as the "receipt" header, but
+	// may also be supplied as the "receipt" or "token" query parameter.
+	Receipt      string `header:"receipt"`
+	Request      *http.Request
+	foundHeaders map[string]bool
+}
+
+func (p *paramUploadRequestReceipt) ProcessParameter(r *http.Request) error {
+	p.Request = r
+	p.Receipt = strings.TrimSpace(p.Receipt)
+	if p.Receipt == "" {
+		p.Receipt = strings.TrimSpace(r.URL.Query().Get("receipt"))
+	}
+	if p.Receipt == "" {
+		p.Receipt = strings.TrimSpace(r.URL.Query().Get("token"))
+	}
+	if p.Receipt == "" {
+		return errors.New("receipt is required")
+	}
+	if len(p.Receipt) > 256 {
+		return errors.New("invalid receipt")
 	}
 	return nil
 }

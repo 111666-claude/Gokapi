@@ -137,11 +137,31 @@ Sharing the Request
 
 Deleting Requests
 ^^^^^^^^^^^^^^^^^^^
-To remove a request, click the *Trash* icon. 
+To remove a request, click the *Trash* icon.
 
 .. warning::
    Deleting a File Request is permanent. This action also deletes all associated files currently stored on the server. This cannot be undone.
 
+
+Submission receipts
+-------------------
+
+After a visitor completes a file upload through a File Request link, Gokapi issues a unique, opaque **receipt** for that single submission. The receipt is shown on the upload page together with a link to the receipt status page (``/receipt?r=<receipt>``); the visitor can copy or save it and close the upload page without losing the ability to check the result.
+
+The receipt only reveals the status of the one submission it belongs to (``pending``, ``completed``, ``failed`` or ``expired``), along with that submission's file name and file ID once completed. It does **not** grant access to the owner's file list, the File Request overview or any other visitor's uploads. Receipt tokens are generated with about 240 bits of randomness, and unknown or guessed tokens receive the same generic ``404`` response as revoked receipts, so enumeration cannot reveal file names.
+
+Repeating a completion request with the same chunk UUID (for example after a disconnected connection and automatic retry) returns the same receipt token and the same file identity; the file is not created twice.
+
+When the owner deletes (revokes) the File Request, all of its receipts are invalidated immediately and subsequent status queries return ``404``.
+
+The status can also be queried via the API without an API key or login session:
+
+.. code-block:: http
+
+   GET /api/uploadrequest/receipt
+   Receipt: <opaque receipt token>
+
+The token may alternatively be supplied as the ``receipt`` or ``token`` query parameter. The completion endpoint ``/api/uploadrequest/chunk/complete`` returns the receipt in the ``Receipt`` field (and ``ReceiptUrl``) alongside the usual upload result.
 
 
 

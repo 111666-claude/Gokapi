@@ -1227,6 +1227,31 @@ func (p *paramChunkUploadRequestComplete) New() requestParser {
 	return &paramChunkUploadRequestComplete{}
 }
 
+// ParseRequest reads r and saves the passed header values in the paramUploadRequestReceipt struct
+// In the end, ProcessParameter() is called
+func (p *paramUploadRequestReceipt) ParseRequest(r *http.Request) error {
+	var err error
+	var exists bool
+	p.foundHeaders = make(map[string]bool)
+
+	// RequestParser header value "receipt", required: false
+	exists, err = checkHeaderExists(r, "receipt", false, true)
+	if err != nil {
+		return err
+	}
+	p.foundHeaders["receipt"] = exists
+	if exists {
+		p.Receipt = r.Header.Get("receipt")
+	}
+
+	return p.ProcessParameter(r)
+}
+
+// New returns a new instance of paramUploadRequestReceipt struct
+func (p *paramUploadRequestReceipt) New() requestParser {
+	return &paramUploadRequestReceipt{}
+}
+
 // ParseRequest reads r and saves the passed header values in the paramURequestDelete struct
 // In the end, ProcessParameter() is called
 func (p *paramURequestDelete) ParseRequest(r *http.Request) error {

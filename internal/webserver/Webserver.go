@@ -121,6 +121,7 @@ func Start() {
 	mux.HandleFunc("/logs", requireLogin(showLogs, true, false))
 	mux.HandleFunc("/logout", doLogout)
 	mux.HandleFunc("/publicUpload", showPublicUpload)
+	mux.HandleFunc("/receipt", showReceipt)
 	mux.HandleFunc("/uploadChunk", requireLogin(uploadChunk, false, false))
 	mux.HandleFunc("/uploadStatus", requireLogin(sse.GetStatusSSE, false, false))
 	mux.HandleFunc("/users", requireLogin(showUserAdmin, true, false))
@@ -993,6 +994,44 @@ func showPublicUpload(w http.ResponseWriter, r *http.Request) {
 	}
 
 	err := templateFolder.ExecuteTemplate(w, "publicUpload", view)
+	helper.CheckIgnoreTimeout(err)
+}
+
+// receiptView contains parameters for the public submission receipt page
+type receiptView struct {
+	IsAdminView    bool
+	IsDownloadView bool
+	PublicName     string
+	ReceiptToken   string
+	CustomContent  customStatic
+}
+
+// Handling of /receipt
+// Shows the status of exactly one File Request submission identified by the
+// opaque receipt token (query parameter "r", "receipt" or "token"). The page
+// itself only talks to the receipt status API with that token; it never has
+// access to the owner's file list.
+func showReceipt(w http.ResponseWriter, r *http.Request) {
+	addNoCacheHeader(w)
+	token := r.URL.Query().Get("r")
+	if token == "" {
+		token = r.URL.Query().Get("receipt")
+	}
+	if token == "" {
+		token = r.URL.Query().Get("token")
+	}
+	token = strings.TrimSpace(token)
+	if token == "" || len(token) > 256 {
+		errorHandling.RedirectGenericErrorPage(w, r, errorHandling.TypeInvalidFileRequest)
+		return
+	}
+
+	view := receiptView{
+		PublicName:    configuration.Get().PublicName,
+		ReceiptToken:  token,
+		CustomContent: customStaticInfo,
+	}
+	err := templateFolder.ExecuteTemplate(w, "receipt", view)
 	helper.CheckIgnoreTimeout(err)
 }
 

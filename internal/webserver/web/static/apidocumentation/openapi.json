@@ -1616,6 +1616,63 @@
         }
       }
     },
+    "/uploadrequest/receipt": {
+      "get": {
+        "tags": [
+          "uploadrequest"
+        ],
+        "summary": "Queries the status of one file-request submission",
+        "description": "Returns the status (pending, completed, failed or expired) of the single submission associated with the opaque receipt token that was returned when the upload was completed. The receipt is a one-submission capability: it does not grant access to the file request's file list or to any other submission. The token may be supplied via the 'receipt' header or the 'receipt' query parameter. Unknown, guessed or revoked tokens return 404 with a generic error.",
+        "operationId": "uploadrequestreceipt",
+        "parameters": [
+          {
+            "name": "receipt",
+            "in": "header",
+            "description": "The opaque receipt token issued by /uploadrequest/chunk/complete for this submission",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "receipt",
+            "in": "query",
+            "description": "Alternative way to supply the opaque receipt token",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "token",
+            "in": "query",
+            "description": "Alternative alias for the receipt token",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The status of the submission this receipt belongs to",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ReceiptStatus"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "No receipt token supplied"
+          },
+          "404": {
+            "description": "Receipt unknown, expired by retention, or invalidated because the file request was revoked"
+          }
+        }
+      }
+    },
     "/uploadrequest/list": {
       "get": {
         "tags": [
@@ -2506,10 +2563,83 @@
             "type": "boolean",
             "description": "If true, the download URLs include the filename",
             "example": "true"
+          },
+          "Receipt": {
+            "type": "string",
+            "description": "Only returned for File Request uploads: an opaque one-submission receipt used to query the upload status. Repeating the same completion request returns the same receipt.",
+            "example": "kQ7xV2nP9sLm4rT8wY3bH6cF1dJ5gZ0aE"
+          },
+          "ReceiptUrl": {
+            "type": "string",
+            "description": "Only returned for File Request uploads: a human-readable page where the receipt status can be checked.",
+            "example": "http://127.0.0.1:53843/receipt?r=kQ7xV2nP9sLm4rT8wY3bH6cF1dJ5gZ0aE"
+          },
+          "Status": {
+            "type": "string",
+            "description": "Only returned for File Request uploads: the submission status at the time of the completion response.",
+            "enum": [
+              "pending",
+              "completed",
+              "failed",
+              "expired"
+            ],
+            "example": "completed"
           }
         },
         "description": "UploadResult is the struct used for the result after an upload",
         "x-go-package": "Gokapi/internal/models"
+      },
+      "ReceiptStatus": {
+        "type": "object",
+        "properties": {
+          "Result": {
+            "type": "string",
+            "example": "OK"
+          },
+          "Receipt": {
+            "type": "string",
+            "description": "The opaque receipt token the status was queried with",
+            "example": "kQ7xV2nP9sLm4rT8wY3bH6cF1dJ5gZ0aE"
+          },
+          "Status": {
+            "type": "string",
+            "description": "Status of this single submission: pending while finalisation is running, completed when the file was stored, failed if finalisation failed, expired if the receipt retention elapsed or the submission was removed.",
+            "enum": [
+              "pending",
+              "completed",
+              "failed",
+              "expired"
+            ],
+            "example": "completed"
+          },
+          "FileId": {
+            "type": "string",
+            "description": "The identity of the created file, only present when Status is completed",
+            "example": "Wzol7LyY2QVczXynJtVo"
+          },
+          "FileName": {
+            "type": "string",
+            "description": "The filename of this receipt's own submission, only present when Status is completed. Receipts never expose filenames of other submissions.",
+            "example": "materials.pdf"
+          },
+          "FileRequestId": {
+            "type": "string",
+            "description": "The File Request ID this submission belongs to, only present when Status is completed",
+            "example": "aB3dE5fG7hIj9Kl2mNo"
+          },
+          "UpdatedAt": {
+            "type": "integer",
+            "description": "Unix timestamp of the last status change",
+            "example": 1749400000
+          },
+          "ExpiresAt": {
+            "type": "integer",
+            "description": "Unix timestamp after which the receipt itself is considered expired",
+            "example": 1752000000
+          }
+        },
+        "description": "ReceiptStatus is the status of one File Request submission identified by an opaque receipt",
+        "x-go-package": "Gokapi/internal/webserver/api"
       },
       "NewApiKey": {
         "type": "object",
