@@ -22,7 +22,7 @@ type DatabaseProvider struct {
 }
 
 // DatabaseSchemeVersion contains the version number to be expected from the current database. If lower, an upgrade will be performed
-const DatabaseSchemeVersion = 16
+const DatabaseSchemeVersion = 17
 
 // New returns an instance
 func New(dbConfig models.DbConnection) (DatabaseProvider, error) {
@@ -135,6 +135,12 @@ func (p DatabaseProvider) Upgrade(currentDbVersion int) {
 		err := p.rawSqlite(`ALTER TABLE Sessions ADD COLUMN "Expiry" INTEGER NOT NULL DEFAULT 0;`)
 		helper.Check(err)
 	}
+	// Controlled API key rotation support
+	if currentDbVersion < 17 {
+		err := p.rawSqlite(`ALTER TABLE ApiKeys ADD COLUMN "RotationParentId" TEXT NOT NULL DEFAULT '';
+		ALTER TABLE ApiKeys ADD COLUMN "RotationEndsAt" INTEGER NOT NULL DEFAULT 0;`)
+		helper.Check(err)
+	}
 }
 
 // GetDbVersion gets the version number of the database
@@ -218,6 +224,8 @@ func (p DatabaseProvider) createNewDatabase() error {
 			"UserId" INTEGER NOT NULL,
 			"PublicId" TEXT NOT NULL UNIQUE ,
 			"UploadRequestId"	TEXT NOT NULL,
+			"RotationParentId"	TEXT NOT NULL DEFAULT '',
+			"RotationEndsAt"	INTEGER NOT NULL DEFAULT 0,
 			PRIMARY KEY("Id")
 		) WITHOUT ROWID;
 		CREATE TABLE "E2EConfig" (

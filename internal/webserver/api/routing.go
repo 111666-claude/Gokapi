@@ -153,6 +153,18 @@ var routes = []apiRoute{
 		RequestParser: &paramAuthDelete{},
 	},
 	{
+		Url:           "/auth/rotate",
+		ApiPerm:       models.ApiPermApiMod,
+		execution:     apiRotateApiKey,
+		RequestParser: &paramAuthRotate{},
+	},
+	{
+		Url:           "/auth/rotate/confirm",
+		ApiPerm:       models.ApiPermApiMod,
+		execution:     apiConfirmKeyRotation,
+		RequestParser: &paramAuthRotateConfirm{},
+	},
+	{
 		Url:           "/user/create",
 		ApiPerm:       models.ApiPermManageUsers,
 		execution:     apiCreateUser,
@@ -511,6 +523,21 @@ type paramAuthDelete struct {
 }
 
 func (p *paramAuthDelete) ProcessParameter(_ *http.Request) error { return nil }
+
+type paramAuthRotate struct {
+	KeyId          string `header:"targetKey" required:"true"`
+	OverlapSeconds int    `header:"overlapSeconds" required:"true"`
+	foundHeaders   map[string]bool
+}
+
+func (p *paramAuthRotate) ProcessParameter(_ *http.Request) error { return nil }
+
+type paramAuthRotateConfirm struct {
+	KeyId        string `header:"targetKey" required:"true"`
+	foundHeaders map[string]bool
+}
+
+func (p *paramAuthRotateConfirm) ProcessParameter(_ *http.Request) error { return nil }
 
 type paramUserCreate struct {
 	Username     string `header:"username" required:"true"`

@@ -45,6 +45,13 @@ type ApiKey struct {
 	IsSystemKey     bool          `json:"IsSystemKey" redis:"IsSystemKey"`
 	UserId          int           `json:"UserId" redis:"UserId"`
 	UploadRequestId string        `json:"UploadRequestId" redis:"UploadRequestId"`
+	// RotationParentId is set for successor keys created during a controlled rotation,
+	// it contains the private Id of the predecessor key. Empty if the key is not a rotation successor.
+	RotationParentId string `json:"RotationParentId" redis:"RotationParentId"`
+	// RotationEndsAt is set on the predecessor key of a controlled rotation. The predecessor
+	// stops accepting requests at this unix timestamp (or earlier, once the rotation is confirmed).
+	// Successors store the same value for reference. 0 means the key is not part of an active rotation.
+	RotationEndsAt int64 `json:"RotationEndsAt" redis:"RotationEndsAt"`
 }
 
 // ApiPermission contains zero or more permissions as an uint16 format
@@ -158,7 +165,48 @@ type ApiKeyOutput struct {
 	PublicId string
 }
 
+// ApiKeyRotationOutput is the output returned after starting a controlled key rotation
+type ApiKeyRotationOutput struct {
+	Result         string
+	Id             string
+	PublicId       string
+	RotationEndsAt int64
+	RotationParent string
+	// PredecessorInvalidTime is the unix timestamp at which the predecessor stops accepting
+	// requests. The distinct name avoids Go's case-insensitive JSON field matching collision
+	// with the other "At"-suffixed fields and with Id.
+	PredecessorInvalidTime int64
+}
+
 // IsUploadRequestKey returns true if it is used for file requests
 func (key *ApiKey) IsUploadRequestKey() bool {
 	return key.UploadRequestId != ""
+}
+
+// IsRotationParent returns true if the key is the predecessor of a controlled rotation
+// and therefore scheduled to be invalidated once the overlap period ends
+func (key *ApiKey) IsRotationParent() bool {
+	return key.RotationParentId == "" && key.RotationEndsAt != 0
+}
+
+// IsRotationSuccessor returns true if the key was created as the successor of a controlled rotation
+func (key *ApiKey) IsRotationSuccessor() bool {
+	return key.RotationParentId != ""
+}
+
+// IsInRotation returns true if the key is part of an active controlled rotation,
+// either as predecessor (overlap not yet ended) or as successor (rotation not yet confirmed)
+func (key *ApiKey) IsInRotation() bool {
+	return key.IsRotationParent() || key.IsRotationSuccessor()
+}
+
+// RotationExpired returns true if the overlap period of a controlled rotation has ended
+func (key *ApiKey) RotationExpired(nowUnix int64) bool {
+	return key.IsRotationParent() && key.RotationEndsAt <= nowUnix
+}
+
+// ClearRotationState removes all rotation-related fields from the key
+func (key *ApiKey) ClearRotationState() {
+	key.RotationParentId = ""
+	key.RotationEndsAt = 0
 }

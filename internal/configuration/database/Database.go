@@ -141,6 +141,11 @@ func GetApiKeyByPublicKey(publicKey string) (string, bool) {
 	return db.GetApiKeyByPublicKey(publicKey)
 }
 
+// GetRotationSuccessor returns the successor key of an active controlled key rotation
+func GetRotationSuccessor(parentId string) (models.ApiKey, bool) {
+	return db.GetRotationSuccessor(parentId)
+}
+
 // SaveApiKey saves the API key to the database
 func SaveApiKey(apikey models.ApiKey) {
 	db.SaveApiKey(apikey)

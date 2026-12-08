@@ -8,6 +8,20 @@ Overview of all changes
 -----------------------
 
 
+v2.2.5-dev (unreleased)
+^^^^^^^^^^^^^^^^^^^^^^^
+
+Changelog
+"""""""""
+
+* Added controlled one-time rotation for regular API keys: ``/api/auth/rotate`` creates a
+  successor key with the same permissions and expiry ceiling and a short overlap period (up to
+  24 hours) during which both values work; ``/api/auth/rotate/confirm`` invalidates the old
+  value immediately, otherwise it stops working once the overlap ends. Concurrent rotations of
+  the same key create at most one successor, and rotations can neither escalate permissions nor
+  revive revoked keys.
+
+
 v2.2.4 (2026-03-10)
 ^^^^^^^^^^^^^^^^^^^
 

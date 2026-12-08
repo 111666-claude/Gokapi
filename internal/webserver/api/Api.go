@@ -171,7 +171,34 @@ func apiDeleteKey(w http.ResponseWriter, r requestParser, user models.User, _ mo
 		sendError(w, http.StatusUnauthorized, errorcodes.NoPermission, "No permission to delete this API key")
 		return
 	}
-	database.DeleteApiKey(apiKey.Id)
+	deleteApiKeyWithRotationState(apiKey)
+}
+
+// deleteApiKeyWithRotationState deletes the key and keeps an ongoing rotation consistent:
+// deleting a predecessor finalises the rotation (its successor becomes a standalone key),
+// deleting a successor clears its rotation fields from the predecessor so that no new
+// successor can be blocked by a dangling reference.
+func deleteApiKeyWithRotationState(apiKey models.ApiKey) {
+	switch {
+	case apiKey.IsRotationParent():
+		apimutex.Lock(apimutex.TypeApiKey, apiKey.Id)
+		defer apimutex.Unlock(apimutex.TypeApiKey, apiKey.Id)
+		if successor, ok := database.GetRotationSuccessor(apiKey.Id); ok {
+			successor.ClearRotationState()
+			database.SaveApiKey(successor)
+		}
+		database.DeleteApiKey(apiKey.Id)
+	case apiKey.IsRotationSuccessor():
+		apimutex.Lock(apimutex.TypeApiKey, apiKey.RotationParentId)
+		defer apimutex.Unlock(apimutex.TypeApiKey, apiKey.RotationParentId)
+		if parent, ok := database.GetApiKey(apiKey.RotationParentId); ok && parent.IsRotationParent() {
+			parent.RotationEndsAt = 0
+			database.SaveApiKey(parent)
+		}
+		database.DeleteApiKey(apiKey.Id)
+	default:
+		database.DeleteApiKey(apiKey.Id)
+	}
 }
 
 func apiModifyApiKey(w http.ResponseWriter, r requestParser, user models.User, _ models.ApiKey) {
@@ -1401,9 +1428,10 @@ func isValidApiKey(key string, modifyTime bool, requiredPermissionApiKey models.
 		return models.User{}, models.ApiKey{}, false
 	}
 	savedKey, ok := database.GetApiKey(key)
-	if ok && savedKey.Id != "" && (savedKey.Expiry == 0 || savedKey.Expiry > time.Now().Unix()) {
+	now := currentTime().Unix()
+	if ok && savedKey.Id != "" && (savedKey.Expiry == 0 || savedKey.Expiry > now) && !isRotationPredecessorInvalid(savedKey, now) {
 		if modifyTime {
-			savedKey.LastUsed = time.Now().Unix()
+			savedKey.LastUsed = now
 			database.UpdateTimeApiKey(savedKey)
 		}
 		if !savedKey.HasPermission(requiredPermissionApiKey) {

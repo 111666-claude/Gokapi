@@ -696,3 +696,102 @@ func TestRawSql(t *testing.T) {
 	defer test.ExpectPanic(t)
 	_ = dbInstance.rawSqlite("Select * from Sessions")
 }
+
+func TestGarbageCollectionKeyRotation(t *testing.T) {
+	// Ensure a database instance is available, also when the test is run in isolation
+	instance, err := New(config)
+	test.IsNil(t, err)
+	dbInstance = instance
+
+	// Freeze the database layer's clock at a fixed point in the past
+	originalTime := currentTime
+	frozenTime := time.Unix(1000000, 0)
+	currentTime = func() time.Time {
+		return frozenTime
+	}
+	t.Cleanup(func() {
+		currentTime = originalTime
+	})
+
+	parent := models.ApiKey{
+		Id:             "rotationParent",
+		PublicId:       "rotationParentPub",
+		FriendlyName:   "parent",
+		Permissions:    models.ApiPermView | models.ApiPermDelete,
+		UserId:         5,
+		RotationEndsAt: 1000300, // ends 300 seconds after the frozen clock
+	}
+	successor := models.ApiKey{
+		Id:               "rotationSuccessor",
+		PublicId:         "rotationSuccessorPub",
+		FriendlyName:     "parent",
+		Permissions:      models.ApiPermView | models.ApiPermDelete,
+		UserId:           5,
+		RotationParentId: parent.Id,
+		RotationEndsAt:   1000300,
+	}
+	futureParent := models.ApiKey{
+		Id:             "futureRotationParent",
+		PublicId:       "futureRotationParentPub",
+		FriendlyName:   "future",
+		Permissions:    models.ApiPermView,
+		UserId:         5,
+		RotationEndsAt: 1000900,
+	}
+	futureSuccessor := models.ApiKey{
+		Id:               "futureRotationSuccessor",
+		PublicId:         "futureRotationSuccessorPub",
+		FriendlyName:     "future",
+		Permissions:      models.ApiPermView,
+		UserId:           5,
+		RotationParentId: futureParent.Id,
+		RotationEndsAt:   1000900,
+	}
+	dbInstance.SaveApiKey(parent)
+	dbInstance.SaveApiKey(successor)
+	dbInstance.SaveApiKey(futureParent)
+	dbInstance.SaveApiKey(futureSuccessor)
+
+	// Before the overlap ends, garbage collection must not touch either rotation
+	dbInstance.RunGarbageCollection()
+	_, ok := dbInstance.GetApiKey(parent.Id)
+	test.IsEqualBool(t, ok, true)
+	_, ok = dbInstance.GetApiKey(successor.Id)
+	test.IsEqualBool(t, ok, true)
+	_, ok = dbInstance.GetApiKey(futureParent.Id)
+	test.IsEqualBool(t, ok, true)
+
+	// Advance the frozen clock past the first rotation's overlap but before the second one
+	frozenTime = time.Unix(1000500, 0)
+	dbInstance.RunGarbageCollection()
+
+	_, ok = dbInstance.GetApiKey(parent.Id)
+	test.IsEqualBool(t, ok, false)
+	finalizedSuccessor, ok := dbInstance.GetApiKey(successor.Id)
+	test.IsEqualBool(t, ok, true)
+	test.IsEqualBool(t, finalizedSuccessor.IsInRotation(), false)
+	test.IsEqualString(t, finalizedSuccessor.RotationParentId, "")
+	test.IsEqualInt64(t, finalizedSuccessor.RotationEndsAt, 0)
+	// Permissions and identity are preserved when the rotation state is removed
+	test.IsEqual(t, finalizedSuccessor.Permissions, models.ApiPermView|models.ApiPermDelete)
+	test.IsEqualString(t, finalizedSuccessor.PublicId, "rotationSuccessorPub")
+
+	// The rotation whose overlap is still running is untouched
+	_, ok = dbInstance.GetApiKey(futureParent.Id)
+	test.IsEqualBool(t, ok, true)
+	stillLinkedSuccessor, ok := dbInstance.GetApiKey(futureSuccessor.Id)
+	test.IsEqualBool(t, ok, true)
+	test.IsEqualString(t, stillLinkedSuccessor.RotationParentId, futureParent.Id)
+	test.IsEqualInt64(t, stillLinkedSuccessor.RotationEndsAt, 1000900)
+
+	// GetRotationSuccessor locates the successor of an active rotation only
+	found, ok := dbInstance.GetRotationSuccessor(futureParent.Id)
+	test.IsEqualBool(t, ok, true)
+	test.IsEqualString(t, found.Id, futureSuccessor.Id)
+	_, ok = dbInstance.GetRotationSuccessor(parent.Id)
+	test.IsEqualBool(t, ok, false)
+
+	// New databases are created with the rotation columns present
+	dbInstance.DeleteApiKey(futureParent.Id)
+	dbInstance.DeleteApiKey(futureSuccessor.Id)
+}

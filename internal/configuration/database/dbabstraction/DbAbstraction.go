@@ -46,6 +46,8 @@ type Database interface {
 	DeleteApiKey(id string)
 	// GetApiKeyByPublicKey returns an API key by using the public key
 	GetApiKeyByPublicKey(publicKey string) (string, bool)
+	// GetRotationSuccessor returns the successor key of an active controlled key rotation
+	GetRotationSuccessor(parentId string) (models.ApiKey, bool)
 
 	// SaveEnd2EndInfo stores the encrypted e2e info
 	SaveEnd2EndInfo(info models.E2EInfoEncrypted, userId int)

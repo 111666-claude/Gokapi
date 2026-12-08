@@ -256,6 +256,64 @@ func TestApiKeys(t *testing.T) {
 	test.IsEqualString(t, keyName, "publicTest")
 }
 
+func TestGarbageCollectionKeyRotation(t *testing.T) {
+	// Ensure a database instance is available, also when the test is run in isolation
+	instance, err := New(config)
+	test.IsNil(t, err)
+	dbInstance = instance
+
+	// Timestamps in the past relative to the real clock, so that garbage collection finalises them
+	expiredEndsAt := time.Now().Add(-10 * time.Second).Unix()
+	futureEndsAt := time.Now().Add(10 * time.Minute).Unix()
+
+	expiredParent := models.ApiKey{
+		Id: "redisRotationParent", PublicId: "redisRotationParentPub", FriendlyName: "parent",
+		Permissions: models.ApiPermView, RotationEndsAt: expiredEndsAt,
+	}
+	expiredSuccessor := models.ApiKey{
+		Id: "redisRotationSuccessor", PublicId: "redisRotationSuccessorPub", FriendlyName: "parent",
+		Permissions: models.ApiPermView, RotationParentId: expiredParent.Id, RotationEndsAt: expiredEndsAt,
+	}
+	futureParent := models.ApiKey{
+		Id: "redisFutureParent", PublicId: "redisFutureParentPub", FriendlyName: "future",
+		Permissions: models.ApiPermView, RotationEndsAt: futureEndsAt,
+	}
+	futureSuccessor := models.ApiKey{
+		Id: "redisFutureSuccessor", PublicId: "redisFutureSuccessorPub", FriendlyName: "future",
+		Permissions: models.ApiPermView, RotationParentId: futureParent.Id, RotationEndsAt: futureEndsAt,
+	}
+	dbInstance.SaveApiKey(expiredParent)
+	dbInstance.SaveApiKey(expiredSuccessor)
+	dbInstance.SaveApiKey(futureParent)
+	dbInstance.SaveApiKey(futureSuccessor)
+
+	dbInstance.RunGarbageCollection()
+
+	_, ok := dbInstance.GetApiKey(expiredParent.Id)
+	test.IsEqualBool(t, ok, false)
+	finalized, ok := dbInstance.GetApiKey(expiredSuccessor.Id)
+	test.IsEqualBool(t, ok, true)
+	test.IsEqualBool(t, finalized.IsInRotation(), false)
+	test.IsEqualString(t, finalized.RotationParentId, "")
+	test.IsEqualInt64(t, finalized.RotationEndsAt, 0)
+	test.IsEqual(t, finalized.Permissions, models.ApiPermView)
+
+	_, ok = dbInstance.GetApiKey(futureParent.Id)
+	test.IsEqualBool(t, ok, true)
+	stillLinked, ok := dbInstance.GetApiKey(futureSuccessor.Id)
+	test.IsEqualBool(t, ok, true)
+	test.IsEqualString(t, stillLinked.RotationParentId, futureParent.Id)
+
+	found, ok := dbInstance.GetRotationSuccessor(futureParent.Id)
+	test.IsEqualBool(t, ok, true)
+	test.IsEqualString(t, found.Id, futureSuccessor.Id)
+	_, ok = dbInstance.GetRotationSuccessor(expiredParent.Id)
+	test.IsEqualBool(t, ok, false)
+
+	dbInstance.DeleteApiKey(futureParent.Id)
+	dbInstance.DeleteApiKey(futureSuccessor.Id)
+}
+
 func TestDatabaseProvider_IncreaseDownloadCount(t *testing.T) {
 	newFile := models.File{
 		Id:                 "newFileId",

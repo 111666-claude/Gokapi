@@ -207,7 +207,7 @@ func (p DatabaseProvider) Close() {
 
 // RunGarbageCollection runs the database GC
 func (p DatabaseProvider) RunGarbageCollection() {
-	// No cleanup required
+	p.finalizeExpiredRotations()
 }
 
 // Function to get all hashmaps with a given prefix

@@ -2,6 +2,7 @@ package redis
 
 import (
 	"strings"
+	"time"
 
 	"github.com/forceu/gokapi/internal/helper"
 	"github.com/forceu/gokapi/internal/models"
@@ -61,6 +62,17 @@ func (p DatabaseProvider) SaveApiKey(apikey models.ApiKey) {
 	}
 }
 
+// GetRotationSuccessor returns the successor key of an active controlled rotation,
+// identified by the private Id of its predecessor
+func (p DatabaseProvider) GetRotationSuccessor(parentId string) (models.ApiKey, bool) {
+	for _, key := range p.GetAllApiKeys() {
+		if key.RotationParentId == parentId {
+			return key, true
+		}
+	}
+	return models.ApiKey{}, false
+}
+
 // UpdateTimeApiKey writes the content of LastUsage to the database
 func (p DatabaseProvider) UpdateTimeApiKey(apikey models.ApiKey) {
 	p.SaveApiKey(apikey)
@@ -69,4 +81,21 @@ func (p DatabaseProvider) UpdateTimeApiKey(apikey models.ApiKey) {
 // DeleteApiKey deletes an API key with the given ID
 func (p DatabaseProvider) DeleteApiKey(id string) {
 	p.deleteKey(prefixApiKeys + id)
+}
+
+// finalizeExpiredRotations deletes predecessor keys whose overlap period has ended and
+// removes the rotation state from their successors, so that the successor becomes a
+// standalone key without changing its permissions or expiry
+func (p DatabaseProvider) finalizeExpiredRotations() {
+	now := time.Now().Unix()
+	for _, key := range p.GetAllApiKeys() {
+		if !key.IsRotationParent() || key.RotationEndsAt > now {
+			continue
+		}
+		if successor, ok := p.GetRotationSuccessor(key.Id); ok {
+			successor.ClearRotationState()
+			p.SaveApiKey(successor)
+		}
+		p.DeleteApiKey(key.Id)
+	}
 }

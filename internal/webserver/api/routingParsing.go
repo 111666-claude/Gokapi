@@ -633,6 +633,69 @@ func (p *paramAuthDelete) New() requestParser {
 	return &paramAuthDelete{}
 }
 
+// ParseRequest reads r and saves the passed header values in the paramAuthRotate struct
+// In the end, ProcessParameter() is called
+func (p *paramAuthRotate) ParseRequest(r *http.Request) error {
+	var err error
+	var exists bool
+	p.foundHeaders = make(map[string]bool)
+
+	// RequestParser header value "targetKey", required: true
+	exists, err = checkHeaderExists(r, "targetKey", true, true)
+	if err != nil {
+		return err
+	}
+	p.foundHeaders["targetKey"] = exists
+	if exists {
+		p.KeyId = r.Header.Get("targetKey")
+	}
+
+	// RequestParser header value "overlapSeconds", required: true
+	exists, err = checkHeaderExists(r, "overlapSeconds", true, false)
+	if err != nil {
+		return err
+	}
+	p.foundHeaders["overlapSeconds"] = exists
+	if exists {
+		p.OverlapSeconds, err = parseHeaderInt(r, "overlapSeconds")
+		if err != nil {
+			return fmt.Errorf("invalid value in header overlapSeconds supplied")
+		}
+	}
+
+	return p.ProcessParameter(r)
+}
+
+// New returns a new instance of paramAuthRotate struct
+func (p *paramAuthRotate) New() requestParser {
+	return &paramAuthRotate{}
+}
+
+// ParseRequest reads r and saves the passed header values in the paramAuthRotateConfirm struct
+// In the end, ProcessParameter() is called
+func (p *paramAuthRotateConfirm) ParseRequest(r *http.Request) error {
+	var err error
+	var exists bool
+	p.foundHeaders = make(map[string]bool)
+
+	// RequestParser header value "targetKey", required: true
+	exists, err = checkHeaderExists(r, "targetKey", true, true)
+	if err != nil {
+		return err
+	}
+	p.foundHeaders["targetKey"] = exists
+	if exists {
+		p.KeyId = r.Header.Get("targetKey")
+	}
+
+	return p.ProcessParameter(r)
+}
+
+// New returns a new instance of paramAuthRotateConfirm struct
+func (p *paramAuthRotateConfirm) New() requestParser {
+	return &paramAuthRotateConfirm{}
+}
+
 // ParseRequest reads r and saves the passed header values in the paramUserCreate struct
 // In the end, ProcessParameter() is called
 func (p *paramUserCreate) ParseRequest(r *http.Request) error {

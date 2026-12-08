@@ -1616,6 +1616,115 @@
         }
       }
     },
+    "/auth/rotate": {
+      "post": {
+        "tags": [
+          "auth"
+        ],
+        "summary": "Rotates an API key with a short overlap period",
+        "description": "Starts a controlled one-time rotation of an existing API key. A new key is created with exactly the same permissions and expiry ceiling as the target key. Both the old and the new key accept requests during the overlap period (at most 86400 seconds). The old key is invalidated as soon as the rotation is confirmed with /auth/rotate/confirm or when the overlap period ends. Only one successor can exist at a time, so starting a second rotation while one is active returns 409. Regular API keys only; system and file request keys cannot be rotated. Requires API permission API_MOD.",
+        "operationId": "rotate",
+        "security": [
+          {
+            "apikey": [
+              "API_MANAGE"
+            ]
+          }
+        ],
+        "parameters": [
+          {
+            "name": "targetKey",
+            "in": "header",
+            "description": "The API key to rotate. Can be either the public ID or the actual API key",
+            "required": true,
+            "style": "simple",
+            "explode": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "overlapSeconds",
+            "in": "header",
+            "description": "Number of seconds during which both the old and the new key are valid (1-86400)",
+            "required": true,
+            "style": "simple",
+            "explode": false,
+            "schema": {
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Rotation started",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RotationResult"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid overlap period supplied"
+          },
+          "401": {
+            "description": "Invalid API key provided for authentication or API key does not have the required permission"
+          },
+          "404": {
+            "description": "Invalid ID supplied"
+          },
+          "409": {
+            "description": "A rotation is already in progress for this key"
+          }
+        }
+      }
+    },
+    "/auth/rotate/confirm": {
+      "post": {
+        "tags": [
+          "auth"
+        ],
+        "summary": "Confirms an API key rotation and invalidates the old key immediately",
+        "description": "Completes a controlled rotation ahead of the overlap deadline. The old key is deleted immediately and the new key becomes a standalone key, keeping its permissions and expiry untouched. The target key may be either the old or the new key (public or private ID). Requires API permission API_MOD.",
+        "operationId": "rotateconfirm",
+        "security": [
+          {
+            "apikey": [
+              "API_MANAGE"
+            ]
+          }
+        ],
+        "parameters": [
+          {
+            "name": "targetKey",
+            "in": "header",
+            "description": "The old or new API key of an active rotation. Can be either the public ID or the actual API key",
+            "required": true,
+            "style": "simple",
+            "explode": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Operation successful"
+          },
+          "400": {
+            "description": "No active rotation found for the provided key"
+          },
+          "401": {
+            "description": "Invalid API key provided for authentication or API key does not have the required permission"
+          },
+          "404": {
+            "description": "Invalid ID supplied"
+          }
+        }
+      }
+    },
     "/uploadrequest/list": {
       "get": {
         "tags": [
@@ -2529,6 +2638,37 @@
           }
         },
         "description": "NewApiKey is the struct used for the result after creating a new API key",
+        "x-go-package": "Gokapi/internal/models"
+      },
+      "RotationResult": {
+        "type": "object",
+        "properties": {
+          "Result": {
+            "type": "string",
+            "example": "OK"
+          },
+          "Id": {
+            "type": "string",
+            "example": "ar3iecahghiethiemeeR"
+          },
+          "PublicId": {
+            "type": "string",
+            "example": "oepah5iesae8YeeZohrain5ahNgax8su"
+          },
+          "RotationEndsAt": {
+            "type": "integer",
+            "example": 1765000000
+          },
+          "RotationParent": {
+            "type": "string",
+            "example": "ieph9eec4oow7viey0Eefo5aepohg"
+          },
+          "PredecessorInvalidTime": {
+            "type": "integer",
+            "example": 1765000000
+          }
+        },
+        "description": "RotationResult is the struct used for the result after starting an API key rotation",
         "x-go-package": "Gokapi/internal/models"
       },
       "NewUser": {

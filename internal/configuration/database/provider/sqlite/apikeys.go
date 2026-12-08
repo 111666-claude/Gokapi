@@ -10,15 +10,17 @@ import (
 )
 
 type schemaApiKeys struct {
-	Id              string
-	FriendlyName    string
-	LastUsed        int64
-	Permissions     int
-	Expiry          int64
-	IsSystemKey     int
-	UserId          int
-	PublicId        string
-	UploadRequestId string
+	Id               string
+	FriendlyName     string
+	LastUsed         int64
+	Permissions      int
+	Expiry           int64
+	IsSystemKey      int
+	UserId           int
+	PublicId         string
+	UploadRequestId  string
+	RotationParentId string
+	RotationEndsAt   int64
 }
 
 // currentTime is used in order to modify the current time for testing purposes in unit tests
@@ -36,18 +38,21 @@ func (p DatabaseProvider) GetAllApiKeys() map[string]models.ApiKey {
 	for rows.Next() {
 		rowData := schemaApiKeys{}
 		err = rows.Scan(&rowData.Id, &rowData.FriendlyName, &rowData.LastUsed, &rowData.Permissions, &rowData.Expiry,
-			&rowData.IsSystemKey, &rowData.UserId, &rowData.PublicId, &rowData.UploadRequestId)
+			&rowData.IsSystemKey, &rowData.UserId, &rowData.PublicId, &rowData.UploadRequestId,
+			&rowData.RotationParentId, &rowData.RotationEndsAt)
 		helper.Check(err)
 		result[rowData.Id] = models.ApiKey{
-			Id:              rowData.Id,
-			PublicId:        rowData.PublicId,
-			FriendlyName:    rowData.FriendlyName,
-			LastUsed:        rowData.LastUsed,
-			Permissions:     models.ApiPermission(rowData.Permissions),
-			Expiry:          rowData.Expiry,
-			IsSystemKey:     rowData.IsSystemKey == 1,
-			UserId:          rowData.UserId,
-			UploadRequestId: rowData.UploadRequestId,
+			Id:               rowData.Id,
+			PublicId:         rowData.PublicId,
+			FriendlyName:     rowData.FriendlyName,
+			LastUsed:         rowData.LastUsed,
+			Permissions:      models.ApiPermission(rowData.Permissions),
+			Expiry:           rowData.Expiry,
+			IsSystemKey:      rowData.IsSystemKey == 1,
+			UserId:           rowData.UserId,
+			UploadRequestId:  rowData.UploadRequestId,
+			RotationParentId: rowData.RotationParentId,
+			RotationEndsAt:   rowData.RotationEndsAt,
 		}
 	}
 	return result
@@ -58,7 +63,8 @@ func (p DatabaseProvider) GetApiKey(id string) (models.ApiKey, bool) {
 	var rowResult schemaApiKeys
 	row := p.sqliteDb.QueryRow("SELECT * FROM ApiKeys WHERE Id = ?", id)
 	err := row.Scan(&rowResult.Id, &rowResult.FriendlyName, &rowResult.LastUsed, &rowResult.Permissions, &rowResult.Expiry,
-		&rowResult.IsSystemKey, &rowResult.UserId, &rowResult.PublicId, &rowResult.UploadRequestId)
+		&rowResult.IsSystemKey, &rowResult.UserId, &rowResult.PublicId, &rowResult.UploadRequestId,
+		&rowResult.RotationParentId, &rowResult.RotationEndsAt)
 	if err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			return models.ApiKey{}, false
@@ -68,15 +74,17 @@ func (p DatabaseProvider) GetApiKey(id string) (models.ApiKey, bool) {
 	}
 
 	result := models.ApiKey{
-		Id:              rowResult.Id,
-		PublicId:        rowResult.PublicId,
-		FriendlyName:    rowResult.FriendlyName,
-		LastUsed:        rowResult.LastUsed,
-		Permissions:     models.ApiPermission(rowResult.Permissions),
-		Expiry:          rowResult.Expiry,
-		IsSystemKey:     rowResult.IsSystemKey == 1,
-		UserId:          rowResult.UserId,
-		UploadRequestId: rowResult.UploadRequestId,
+		Id:               rowResult.Id,
+		PublicId:         rowResult.PublicId,
+		FriendlyName:     rowResult.FriendlyName,
+		LastUsed:         rowResult.LastUsed,
+		Permissions:      models.ApiPermission(rowResult.Permissions),
+		Expiry:           rowResult.Expiry,
+		IsSystemKey:      rowResult.IsSystemKey == 1,
+		UserId:           rowResult.UserId,
+		UploadRequestId:  rowResult.UploadRequestId,
+		RotationParentId: rowResult.RotationParentId,
+		RotationEndsAt:   rowResult.RotationEndsAt,
 	}
 
 	return result, true
@@ -103,9 +111,39 @@ func (p DatabaseProvider) SaveApiKey(apikey models.ApiKey) {
 	if apikey.IsSystemKey {
 		isSystemKey = 1
 	}
-	_, err := p.sqliteDb.Exec("INSERT OR REPLACE INTO ApiKeys (Id, FriendlyName, LastUsed, Permissions, Expiry, IsSystemKey, UserId, PublicId, UploadRequestId) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
-		apikey.Id, apikey.FriendlyName, apikey.LastUsed, apikey.Permissions, apikey.Expiry, isSystemKey, apikey.UserId, apikey.PublicId, apikey.UploadRequestId)
+	_, err := p.sqliteDb.Exec("INSERT OR REPLACE INTO ApiKeys (Id, FriendlyName, LastUsed, Permissions, Expiry, IsSystemKey, UserId, PublicId, UploadRequestId, RotationParentId, RotationEndsAt) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+		apikey.Id, apikey.FriendlyName, apikey.LastUsed, apikey.Permissions, apikey.Expiry, isSystemKey, apikey.UserId, apikey.PublicId, apikey.UploadRequestId, apikey.RotationParentId, apikey.RotationEndsAt)
 	helper.Check(err)
+}
+
+// GetRotationSuccessor returns the successor key of an active controlled rotation,
+// identified by the private Id of its predecessor
+func (p DatabaseProvider) GetRotationSuccessor(parentId string) (models.ApiKey, bool) {
+	var rowResult schemaApiKeys
+	row := p.sqliteDb.QueryRow("SELECT * FROM ApiKeys WHERE RotationParentId = ? LIMIT 1", parentId)
+	err := row.Scan(&rowResult.Id, &rowResult.FriendlyName, &rowResult.LastUsed, &rowResult.Permissions, &rowResult.Expiry,
+		&rowResult.IsSystemKey, &rowResult.UserId, &rowResult.PublicId, &rowResult.UploadRequestId,
+		&rowResult.RotationParentId, &rowResult.RotationEndsAt)
+	if err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return models.ApiKey{}, false
+		}
+		helper.Check(err)
+		return models.ApiKey{}, false
+	}
+	return models.ApiKey{
+		Id:               rowResult.Id,
+		PublicId:         rowResult.PublicId,
+		FriendlyName:     rowResult.FriendlyName,
+		LastUsed:         rowResult.LastUsed,
+		Permissions:      models.ApiPermission(rowResult.Permissions),
+		Expiry:           rowResult.Expiry,
+		IsSystemKey:      rowResult.IsSystemKey == 1,
+		UserId:           rowResult.UserId,
+		UploadRequestId:  rowResult.UploadRequestId,
+		RotationParentId: rowResult.RotationParentId,
+		RotationEndsAt:   rowResult.RotationEndsAt,
+	}, true
 }
 
 // UpdateTimeApiKey writes the content of LastUsage to the database
@@ -124,4 +162,23 @@ func (p DatabaseProvider) DeleteApiKey(id string) {
 func (p DatabaseProvider) cleanApiKeys() {
 	_, err := p.sqliteDb.Exec("DELETE FROM ApiKeys WHERE ApiKeys.Expiry > 0 AND ApiKeys.Expiry < ?", currentTime().Unix())
 	helper.Check(err)
+	p.finalizeExpiredRotations()
+}
+
+// finalizeExpiredRotations deletes predecessor keys whose overlap period has ended and
+// removes the rotation state from their successors, so that the successor becomes a
+// standalone key without changing its permissions or expiry
+func (p DatabaseProvider) finalizeExpiredRotations() {
+	now := currentTime().Unix()
+	keys := p.GetAllApiKeys()
+	for _, key := range keys {
+		if !key.IsRotationParent() || key.RotationEndsAt > now {
+			continue
+		}
+		if successor, ok := p.GetRotationSuccessor(key.Id); ok {
+			successor.ClearRotationState()
+			p.SaveApiKey(successor)
+		}
+		p.DeleteApiKey(key.Id)
+	}
 }
