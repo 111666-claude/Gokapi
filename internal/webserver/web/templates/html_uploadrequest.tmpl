@@ -62,6 +62,14 @@
                                 <button id="copy-{{ .Id }}" type="button" data-clipboard-text="{{ $.ServerUrl }}publicUpload?id={{ .Id }}&key={{ .ApiKey }}" class="copyurl btn btn-outline-light btn-sm" onclick="showToast(1000);" title="Copy URL"><i class="bi bi-copy"></i></button>
 
 {{ if and (ne $.ActiveUser.Id .UserId) (not $.ActiveUser.HasPermissionEditOtherUploads) }}
+	                                <button id="codes-{{ .Id }}" type="button" title="Invitation codes" disabled class="btn btn-outline-info btn-sm">
+	                        	<i class="bi bi-key"></i></button>
+{{ else }}
+	                                <button id="codes-{{ .Id }}" type="button" title="Manage one-time invitation codes" class="btn btn-outline-info btn-sm" onclick="manageInviteCodes('{{ .Id }}')">
+	                        	<i class="bi bi-key"></i></button>
+{{ end }}
+
+{{ if and (ne $.ActiveUser.Id .UserId) (not $.ActiveUser.HasPermissionEditOtherUploads) }}
  					<button id="edit-{{ .Id }}" type="button" title="Edit request" disabled class="btn btn-outline-light btn-sm">
 		                        	<i class="bi bi-pencil"></i></button>
 {{ else }}
@@ -153,6 +161,7 @@
 
 {{ template "urequest_modal_confirm" }}
 {{ template "urequest_modal_addedit" . }}
+{{ template "urequest_modal_invitecodes" }}
         
 {{ template "pagename" "UploadRequest"}}
 {{ template "customjs" .}}
@@ -252,6 +261,49 @@
 
 {{ end }}
 
+
+{{ define "urequest_modal_invitecodes" }}
+<div class="modal fade" id="inviteCodesModal" tabindex="-1" aria-hidden="true">
+  <div class="modal-dialog modal-lg gokapi-dialog">
+    <div class="modal-content gokapi-dialog">
+      <div class="modal-header">
+        <h5 class="modal-title">Upload invitation codes</h5>
+        <button type="button" class="btn-close btn-close-white" data-bs-dismiss="modal" aria-label="Close"></button>
+      </div>
+      <div class="modal-body">
+        <p class="small mb-3">
+          Each code permits exactly one successful file submission for this request. Once at least one code exists,
+          the public link alone can no longer upload files &mdash; visitors must enter a valid code.
+          Share codes individually with intended uploaders. Unused codes can be revoked; used and revoked codes are terminal.
+        </p>
+        <div class="input-group mb-2" style="max-width: 360px;">
+          <input type="number" id="inviteCodeCount" class="form-control" min="1" max="100" value="2" aria-label="Number of codes to generate">
+          <button type="button" class="btn btn-primary" id="inviteCodeGenerateBtn">Generate codes</button>
+        </div>
+        <div id="inviteCodesStatus" class="small mb-2"></div>
+        <div class="table-responsive">
+          <table class="table table-dark table-sm align-middle mb-0">
+            <thead>
+              <tr>
+                <th scope="col">Code</th>
+                <th scope="col">State</th>
+                <th scope="col">Created</th>
+                <th scope="col" class="text-end">Actions</th>
+              </tr>
+            </thead>
+            <tbody id="inviteCodesTableBody">
+              <tr><td colspan="4" class="text-muted">Loading…</td></tr>
+            </tbody>
+          </table>
+        </div>
+      </div>
+      <div class="modal-footer">
+        <button type="button" class="btn btn-outline-light" data-bs-dismiss="modal">Close</button>
+      </div>
+    </div>
+  </div>
+</div>
+{{ end }}
 
 {{ define "uRDownloadbutton" }}
 	{{ if eq .UploadedFiles 0 }}

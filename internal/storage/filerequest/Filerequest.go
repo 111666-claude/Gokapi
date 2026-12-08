@@ -52,6 +52,7 @@ func Delete(request models.FileRequest) {
 	storage.DeleteFiles(files, true)
 	database.DeleteFileRequest(request)
 	database.DeleteApiKey(request.ApiKey)
+	database.DeleteInviteCodesByRequest(request.Id)
 }
 
 // GetAllFiles returns a list of all files associated with a file request

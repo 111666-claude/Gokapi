@@ -1090,6 +1090,16 @@ func (p *paramChunkReserve) ParseRequest(r *http.Request) error {
 		p.Id = r.Header.Get("id")
 	}
 
+	// RequestParser header value "invitecode", required: false
+	exists, err = checkHeaderExists(r, "invitecode", false, true)
+	if err != nil {
+		return err
+	}
+	p.foundHeaders["invitecode"] = exists
+	if exists {
+		p.InviteCode = r.Header.Get("invitecode")
+	}
+
 	return p.ProcessParameter(r)
 }
 
@@ -1219,6 +1229,16 @@ func (p *paramChunkUploadRequestComplete) ParseRequest(r *http.Request) error {
 		if err != nil {
 			return fmt.Errorf("invalid value in header nonblocking supplied")
 		}
+	}
+
+	// RequestParser header value "invitecode", required: false
+	exists, err = checkHeaderExists(r, "invitecode", false, true)
+	if err != nil {
+		return err
+	}
+	p.foundHeaders["invitecode"] = exists
+	if exists {
+		p.InviteCode = r.Header.Get("invitecode")
 	}
 
 	// RequestParser header value "apikey", required: false
@@ -1371,4 +1391,112 @@ func (p *paramURequestListSingle) ParseRequest(r *http.Request) error {
 // New returns a new instance of paramURequestListSingle struct
 func (p *paramURequestListSingle) New() requestParser {
 	return &paramURequestListSingle{}
+}
+
+// ParseRequest reads r and saves the passed header values in the paramInviteCodesCreate struct
+// In the end, ProcessParameter() is called
+func (p *paramInviteCodesCreate) ParseRequest(r *http.Request) error {
+	var err error
+	var exists bool
+	p.foundHeaders = make(map[string]bool)
+
+	// RequestParser header value "id", required: true
+	exists, err = checkHeaderExists(r, "id", true, true)
+	if err != nil {
+		return err
+	}
+	p.foundHeaders["id"] = exists
+	if exists {
+		p.RequestId = r.Header.Get("id")
+	}
+
+	// RequestParser header value "count", required: false
+	exists, err = checkHeaderExists(r, "count", false, false)
+	if err != nil {
+		return err
+	}
+	p.foundHeaders["count"] = exists
+	if exists {
+		p.Count, err = parseHeaderInt(r, "count")
+		if err != nil {
+			return fmt.Errorf("invalid value in header count supplied")
+		}
+	}
+
+	return p.ProcessParameter(r)
+}
+
+// New returns a new instance of paramInviteCodesCreate struct
+func (p *paramInviteCodesCreate) New() requestParser {
+	return &paramInviteCodesCreate{}
+}
+
+// ParseRequest reads r and saves the passed header values in the paramInviteCodesList struct
+// In the end, ProcessParameter() is called
+func (p *paramInviteCodesList) ParseRequest(r *http.Request) error {
+	var err error
+	var exists bool
+	p.foundHeaders = make(map[string]bool)
+
+	// RequestParser header value "id", required: true
+	exists, err = checkHeaderExists(r, "id", true, true)
+	if err != nil {
+		return err
+	}
+	p.foundHeaders["id"] = exists
+	if exists {
+		p.RequestId = r.Header.Get("id")
+	}
+
+	return p.ProcessParameter(r)
+}
+
+// New returns a new instance of paramInviteCodesList struct
+func (p *paramInviteCodesList) New() requestParser {
+	return &paramInviteCodesList{}
+}
+
+// ParseRequest reads r and saves the passed header values in the paramInviteCodesRevoke struct
+// In the end, ProcessParameter() is called
+func (p *paramInviteCodesRevoke) ParseRequest(r *http.Request) error {
+	var err error
+	var exists bool
+	p.foundHeaders = make(map[string]bool)
+
+	// RequestParser header value "id", required: true
+	exists, err = checkHeaderExists(r, "id", true, true)
+	if err != nil {
+		return err
+	}
+	p.foundHeaders["id"] = exists
+	if exists {
+		p.RequestId = r.Header.Get("id")
+	}
+
+	// RequestParser header value "codeid", required: false
+	exists, err = checkHeaderExists(r, "codeid", false, true)
+	if err != nil {
+		return err
+	}
+	p.foundHeaders["codeid"] = exists
+	if exists {
+		p.CodeId = r.Header.Get("codeid")
+	}
+
+	// RequestParser header value "code", required: false
+	exists, err = checkHeaderExists(r, "code", false, true)
+	if err != nil {
+		return err
+	}
+	p.foundHeaders["code"] = exists
+	if exists {
+		p.Code = r.Header.Get("code")
+	}
+
+	return p.ProcessParameter(r)
+}
+
+// New returns a new instance of paramInviteCodesRevoke struct
+func (p *paramInviteCodesRevoke) New() requestParser {
+	return &paramInviteCodesRevoke{}
 }

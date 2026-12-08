@@ -358,6 +358,33 @@ func DeleteFileRequest(request models.FileRequest) {
 	db.DeleteFileRequest(request)
 }
 
+// Invitation Codes
+
+// SaveInviteCode stores (upserts) a one-time upload invitation code
+func SaveInviteCode(code models.InviteCode) {
+	db.SaveInviteCode(code)
+}
+
+// GetInviteCodesByRequest returns all invitation codes of a file request
+func GetInviteCodesByRequest(requestId string) []models.InviteCode {
+	return db.GetInviteCodesByRequest(requestId)
+}
+
+// GetInviteCode returns the invitation code with the given internal ID of a request
+func GetInviteCode(requestId, codeId string) (models.InviteCode, bool) {
+	return db.GetInviteCode(requestId, codeId)
+}
+
+// GetInviteCodeBySecret returns the invitation code matching the presented secret of a request
+func GetInviteCodeBySecret(requestId, secret string) (models.InviteCode, bool) {
+	return db.GetInviteCodeBySecret(requestId, secret)
+}
+
+// DeleteInviteCodesByRequest deletes all invitation codes of a file request
+func DeleteInviteCodesByRequest(requestId string) {
+	db.DeleteInviteCodesByRequest(requestId)
+}
+
 // Statistics
 
 // GetStatTraffic returns the total traffic from statistics

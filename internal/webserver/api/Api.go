@@ -22,6 +22,7 @@ import (
 	"github.com/forceu/gokapi/internal/storage/chunking"
 	"github.com/forceu/gokapi/internal/storage/chunking/chunkreservation"
 	"github.com/forceu/gokapi/internal/storage/filerequest"
+	"github.com/forceu/gokapi/internal/storage/invitecode"
 	"github.com/forceu/gokapi/internal/storage/presign"
 	"github.com/forceu/gokapi/internal/webserver/api/mutex/apimutex"
 	"github.com/forceu/gokapi/internal/webserver/api/mutex/e2emutex"
@@ -416,6 +417,19 @@ func apiChunkReserve(w http.ResponseWriter, r requestParser, _ models.User, apik
 		return
 	}
 	uuid := chunkreservation.New(fileRequest.Id)
+
+	// Optional one-time invitation codes: requests that have at least one code
+	// configured require a valid code for every reservation. Requests without
+	// any code keep the legacy open-link behaviour.
+	if invitecode.HasCodes(fileRequest.Id) {
+		if _, claimErr := invitecode.ClaimForReservation(fileRequest.Id, request.InviteCode, uuid); claimErr != nil {
+			// Roll back the slot reservation that was just created.
+			chunkreservation.SetComplete(fileRequest.Id, uuid)
+			sendInviteCodeError(w, claimErr)
+			return
+		}
+	}
+
 	result, err := json.Marshal(struct {
 		Result string `json:"Result"`
 		Uuid   string `json:"Uuid"`
@@ -435,6 +449,7 @@ func apiChunkUnreserve(w http.ResponseWriter, r requestParser, _ models.User, ap
 		return
 	}
 	chunkreservation.SetComplete(fileRequest.Id, request.Uuid)
+	invitecode.ReleaseByReservation(fileRequest.Id, request.Uuid)
 	_ = chunking.DeleteChunk(request.Uuid)
 	_, _ = w.Write([]byte(`{"Result":"OK"}`))
 }
@@ -533,11 +548,19 @@ func doBlockingPartCompleteChunk(w http.ResponseWriter, uuid string, fileHeader 
 	file, err := fileupload.CompleteChunk(uuid, fileHeader, user.Id, uploadParameters)
 	if err != nil {
 		_ = chunking.DeleteChunk(uuid)
+		if uploadParameters.FileRequestId != "" {
+			// Release the temporary slot and the invitation code claim so the
+			// same code can be retried (or times out via the reservation GC).
+			chunkreservation.SetComplete(uploadParameters.FileRequestId, uuid)
+			invitecode.ReleaseByReservation(uploadParameters.FileRequestId, uuid)
+		}
 		sendError(w, http.StatusBadRequest, errorcodes.UnspecifiedError, err.Error())
 		return
 	}
 	if uploadParameters.FileRequestId != "" {
 		chunkreservation.SetComplete(uploadParameters.FileRequestId, uuid)
+		// The submission completed successfully: consume the one-time code.
+		invitecode.RedeemByReservation(uploadParameters.FileRequestId, uuid)
 	}
 	fr, _ := filerequest.Get(uploadParameters.FileRequestId)
 	logging.LogUpload(file, user, fr)

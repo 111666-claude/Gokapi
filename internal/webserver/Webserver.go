@@ -34,6 +34,7 @@ import (
 	"github.com/forceu/gokapi/internal/models"
 	"github.com/forceu/gokapi/internal/storage"
 	"github.com/forceu/gokapi/internal/storage/filerequest"
+	"github.com/forceu/gokapi/internal/storage/invitecode"
 	"github.com/forceu/gokapi/internal/storage/presign"
 	"github.com/forceu/gokapi/internal/webserver/api"
 	"github.com/forceu/gokapi/internal/webserver/authentication"
@@ -94,6 +95,7 @@ var srv http.Server
 // Start the webserver on the port set in the config
 func Start() {
 	initTemplates(templateFolderEmbedded)
+	invitecode.StartReaper()
 	webserverDir, _ := fs.Sub(staticFolderEmbedded, "web/static")
 	var err error
 
@@ -998,11 +1000,12 @@ func showPublicUpload(w http.ResponseWriter, r *http.Request) {
 	config := configuration.Get()
 
 	view := publicUploadView{
-		PublicName:    config.PublicName,
-		ChunkSize:     config.ChunkSize,
-		MaxServerSize: config.MaxFileSizeMB,
-		FileRequest:   &request,
-		CustomContent: customStaticInfo,
+		PublicName:         config.PublicName,
+		ChunkSize:          config.ChunkSize,
+		MaxServerSize:      config.MaxFileSizeMB,
+		FileRequest:        &request,
+		CustomContent:      customStaticInfo,
+		RequiresInviteCode: invitecode.HasCodes(request.Id),
 	}
 
 	err := templateFolder.ExecuteTemplate(w, "publicUpload", view)
@@ -1224,11 +1227,12 @@ type oauthErrorView struct {
 
 // A view containing parameters for the public upload page
 type publicUploadView struct {
-	IsAdminView    bool
-	IsDownloadView bool
-	PublicName     string
-	ChunkSize      int
-	MaxServerSize  int
-	CustomContent  customStatic
-	FileRequest    *models.FileRequest
+	IsAdminView        bool
+	IsDownloadView     bool
+	PublicName         string
+	ChunkSize          int
+	MaxServerSize      int
+	CustomContent      customStatic
+	FileRequest        *models.FileRequest
+	RequiresInviteCode bool
 }

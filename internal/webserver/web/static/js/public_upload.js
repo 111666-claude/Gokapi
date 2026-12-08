@@ -263,7 +263,7 @@ async function withRetry(fn, {
                 onRetry(attempt, err);
             }
 
-            if (err.status === 400 || err.status === 401) throw err;
+            if (err.status === 400 || err.status === 401 || err.status === 403 || err.status === 409) throw err;
 
             if (attempt < retries) {
                 attempt++;
@@ -300,6 +300,12 @@ async function initUpload() {
 }
 
 async function startUpload() {
+    if (typeof REQUIRES_INVITE_CODE !== 'undefined' && REQUIRES_INVITE_CODE && !getInviteCode()) {
+        document.getElementById('span-modal-error').innerText =
+            'Please enter the invitation code that was provided for this upload request.';
+        errorModal.show();
+        return;
+    }
     if (!IS_UNLIMITED_FILES && getQueuedFileCount() > maxFilesRemaining) {
         showModal("maxfiles");
         return;
@@ -483,14 +489,25 @@ async function parseErrorResponse(response) {
     return err;
 }
 
-async function reserveChunk(elements) {
+function getInviteCode() {
+    const input = document.getElementById('inviteCodeInput');
+    if (!input) return '';
+    return input.value.trim().toUpperCase();
+}
+
+function reserveChunk(elements) {
     return withRetry(async () => {
+        const headers = {
+            id: FILE_REQUEST_ID,
+            apikey: API_KEY
+        };
+        const inviteCode = getInviteCode();
+        if (inviteCode) {
+            headers['invitecode'] = inviteCode;
+        }
         const response = await fetch(RESERVE_URL, {
             method: "POST",
-            headers: {
-                id: FILE_REQUEST_ID,
-                apikey: API_KEY
-            }
+            headers: headers
         });
         if (!response.ok) {
             throw await parseErrorResponse(response);

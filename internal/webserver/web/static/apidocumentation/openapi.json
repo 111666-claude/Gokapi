@@ -565,6 +565,17 @@
             "schema": {
               "type": "string"
             }
+          },
+          {
+            "name": "invitecode",
+            "in": "header",
+            "description": "One-time invitation code for the file request. Required when the request has invitation codes configured; ignored for requests without codes.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            },
+            "style": "simple",
+            "explode": false
           }
         ],
         "responses": {
@@ -769,6 +780,17 @@
             "schema": {
               "type": "boolean"
             }
+          },
+          {
+            "name": "invitecode",
+            "in": "header",
+            "description": "One-time invitation code for the file request. Required when the request has invitation codes configured; ignored for requests without codes.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            },
+            "style": "simple",
+            "explode": false
           }
         ],
         "responses": {
@@ -2156,6 +2178,243 @@
           }
         }
       }
+    },
+    "/uploadrequest/codes/create": {
+      "post": {
+        "tags": [
+          "uploadrequest"
+        ],
+        "summary": "Creates one-time invitation codes for a file request",
+        "description": "Generates `count` random one-time codes (default 1, max 100) or stores the explicit codes supplied in the JSON body `{\"codes\": [\"...\"]}`. Each code permits exactly one successful submission. Requires API permission MANAGE_FILE_REQUESTS and ownership (or EDIT_OTHER_UPLOADS).",
+        "operationId": "uploadrequestcodescreate",
+        "security": [
+          {
+            "apikey": [
+              "MANAGE_FILE_REQUESTS"
+            ]
+          }
+        ],
+        "parameters": [
+          {
+            "name": "id",
+            "in": "header",
+            "description": "The file request ID",
+            "required": true,
+            "schema": {
+              "type": "string"
+            },
+            "style": "simple",
+            "explode": false
+          },
+          {
+            "name": "count",
+            "in": "header",
+            "description": "Number of random codes to generate (default 1, max 100)",
+            "required": false,
+            "schema": {
+              "type": "integer"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": false,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "codes": {
+                    "type": "array",
+                    "items": {
+                      "type": "string",
+                      "minLength": 4,
+                      "maxLength": 64
+                    }
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Codes created",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "Result": {
+                      "type": "string",
+                      "example": "OK"
+                    },
+                    "Codes": {
+                      "type": "array",
+                      "items": {
+                        "$ref": "#/components/schemas/InviteCode"
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid parameters or duplicate codes"
+          },
+          "401": {
+            "description": "Invalid API key or missing permission"
+          },
+          "404": {
+            "description": "File request not found"
+          }
+        }
+      }
+    },
+    "/uploadrequest/codes/list": {
+      "post": {
+        "tags": [
+          "uploadrequest"
+        ],
+        "summary": "Lists the invitation codes of a file request",
+        "description": "Returns all invitation codes with their state (unused, reserved, used, revoked). Requires API permission MANAGE_FILE_REQUESTS and ownership (or EDIT_OTHER_UPLOADS).",
+        "operationId": "uploadrequestcodeslist",
+        "security": [
+          {
+            "apikey": [
+              "MANAGE_FILE_REQUESTS"
+            ]
+          }
+        ],
+        "parameters": [
+          {
+            "name": "id",
+            "in": "header",
+            "description": "The file request ID",
+            "required": true,
+            "schema": {
+              "type": "string"
+            },
+            "style": "simple",
+            "explode": false
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Operation successful",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "Result": {
+                      "type": "string",
+                      "example": "OK"
+                    },
+                    "Codes": {
+                      "type": "array",
+                      "items": {
+                        "$ref": "#/components/schemas/InviteCode"
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Invalid API key or missing permission"
+          },
+          "404": {
+            "description": "File request not found"
+          }
+        }
+      }
+    },
+    "/uploadrequest/codes/revoke": {
+      "post": {
+        "tags": [
+          "uploadrequest"
+        ],
+        "summary": "Revokes an unused invitation code",
+        "description": "Revokes the code identified by `codeid` (internal ID) or `code` (the secret). Only codes in state `unused` can be revoked; reserved, used or already revoked codes return 409. Requires API permission MANAGE_FILE_REQUESTS and ownership (or EDIT_OTHER_UPLOADS).",
+        "operationId": "uploadrequestcodesrevoke",
+        "security": [
+          {
+            "apikey": [
+              "MANAGE_FILE_REQUESTS"
+            ]
+          }
+        ],
+        "parameters": [
+          {
+            "name": "id",
+            "in": "header",
+            "description": "The file request ID",
+            "required": true,
+            "schema": {
+              "type": "string"
+            },
+            "style": "simple",
+            "explode": false
+          },
+          {
+            "name": "codeid",
+            "in": "header",
+            "description": "Internal ID of the code to revoke (alternative to code)",
+            "required": false,
+            "schema": {
+              "type": "string"
+            },
+            "style": "simple",
+            "explode": false
+          },
+          {
+            "name": "code",
+            "in": "header",
+            "description": "Secret code to revoke (alternative to codeid)",
+            "required": false,
+            "schema": {
+              "type": "string"
+            },
+            "style": "simple",
+            "explode": false
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Code revoked",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "Result": {
+                      "type": "string",
+                      "example": "OK"
+                    },
+                    "Code": {
+                      "$ref": "#/components/schemas/InviteCode"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Missing identifier or invalid code"
+          },
+          "401": {
+            "description": "Invalid API key or missing permission"
+          },
+          "404": {
+            "description": "File request or code not found"
+          },
+          "409": {
+            "description": "Only unused codes can be revoked"
+          }
+        }
+      }
     }
   },
   "components": {
@@ -2660,6 +2919,64 @@
           "offset": {
             "type": "integer",
             "description": "The chunk's offset starting at the beginning of the file"
+          }
+        }
+      },
+      "InviteCode": {
+        "type": "object",
+        "description": "A one-time upload invitation code for a file request",
+        "properties": {
+          "id": {
+            "type": "string",
+            "description": "Internal ID of the code"
+          },
+          "requestid": {
+            "type": "string",
+            "description": "The file request ID"
+          },
+          "code": {
+            "type": "string",
+            "description": "The secret code presented by the uploader"
+          },
+          "state": {
+            "type": "integer",
+            "description": "0=unused, 1=reserved (upload in progress), 2=used, 3=revoked",
+            "enum": [
+              0,
+              1,
+              2,
+              3
+            ]
+          },
+          "reservationid": {
+            "type": "string",
+            "description": "Chunk reservation UUID while reserved"
+          },
+          "createdat": {
+            "type": "integer",
+            "format": "unix-time"
+          },
+          "reservedat": {
+            "type": "integer",
+            "format": "unix-time"
+          },
+          "usedat": {
+            "type": "integer",
+            "format": "unix-time"
+          },
+          "revokedat": {
+            "type": "integer",
+            "format": "unix-time"
+          },
+          "statetext": {
+            "type": "string",
+            "enum": [
+              "unused",
+              "reserved",
+              "used",
+              "revoked",
+              "unknown"
+            ]
           }
         }
       }

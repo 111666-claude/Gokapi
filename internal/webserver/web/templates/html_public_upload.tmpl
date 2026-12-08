@@ -42,6 +42,18 @@
             </ul>
           </div>
 {{ end }}
+{{ if .RequiresInviteCode }}
+          <div class="info-box mb-3">
+            <label for="inviteCodeInput" class="form-label fw-bold">Upload invitation code</label>
+            <input type="text" id="inviteCodeInput" class="form-control" autocomplete="off"
+                   placeholder="Enter your one-time invitation code"
+                   style="text-transform: uppercase; letter-spacing: 0.08em;">
+            <div class="form-text text-light-50">This request requires a one-time invitation code. Each code allows one successful submission and cannot be reused.</div>
+          </div>
+          <script>var REQUIRES_INVITE_CODE = true;</script>
+{{ else }}
+          <script>var REQUIRES_INVITE_CODE = false;</script>
+{{ end }}
           <label for="fileInput" id="uploadBox" class="upload-box text-center w-100">
             <p class="mb-2 fs-5">Drag & drop files here</p>
             <p class="mb-0 opacity-75">or paste or click to select</p>

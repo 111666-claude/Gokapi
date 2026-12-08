@@ -27,6 +27,23 @@ func GetCount(id string) int {
 	return length
 }
 
+// IsActive returns true if the reservation with the given UUID exists for the
+// file request and has not expired. Used by the invitation-code state machine
+// to bind a code claim to a live chunk reservation.
+func IsActive(id string, uuid string) bool {
+	reservationMutex.RLock()
+	defer reservationMutex.RUnlock()
+	chunks, ok := reservedChunks[id]
+	if !ok {
+		return false
+	}
+	reserved, ok := chunks[uuid]
+	if !ok {
+		return false
+	}
+	return reserved.Expiry >= time.Now().Unix()
+}
+
 // New creates a new chunk reservation
 func New(id string) string {
 	reservationMutex.Lock()

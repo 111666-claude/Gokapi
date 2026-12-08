@@ -109,6 +109,17 @@ type Database interface {
 	// DeleteFileRequest deletes a file request with the given ID
 	DeleteFileRequest(request models.FileRequest)
 
+	// SaveInviteCode stores (upserts) a one-time upload invitation code
+	SaveInviteCode(code models.InviteCode)
+	// GetInviteCodesByRequest returns all invitation codes of a file request
+	GetInviteCodesByRequest(requestId string) []models.InviteCode
+	// GetInviteCode returns the invitation code with the given internal ID of a request
+	GetInviteCode(requestId, codeId string) (models.InviteCode, bool)
+	// GetInviteCodeBySecret returns the invitation code matching the presented secret of a request
+	GetInviteCodeBySecret(requestId, secret string) (models.InviteCode, bool)
+	// DeleteInviteCodesByRequest deletes all invitation codes of a file request
+	DeleteInviteCodesByRequest(requestId string)
+
 	// GetStatTraffic returns the total traffic from statistics
 	GetStatTraffic() uint64
 	// SaveStatTraffic stores the total traffic

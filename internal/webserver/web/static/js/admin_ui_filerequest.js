@@ -467,6 +467,18 @@ function createFileRequestRow(jsonResult, user) {
 
     copyBtn.appendChild(icon("bi-copy"));
 
+    // Invitation codes
+    const codesBtn = document.createElement("button");
+    codesBtn.id = `codes-${jsonResult.id}`;
+    codesBtn.type = "button";
+    codesBtn.className = "btn btn-outline-info btn-sm";
+    codesBtn.title = "Manage one-time invitation codes";
+    codesBtn.appendChild(icon("bi-key"));
+    codesBtn.onclick = () => manageInviteCodes(jsonResult.id);
+    if (user != userName && !canEditOtherRequests) {
+        codesBtn.disabled = true;
+    }
+
     // Edit
     const editBtn = document.createElement("button");
     editBtn.id = `edit-${jsonResult.id}`;
@@ -493,7 +505,7 @@ function createFileRequestRow(jsonResult, user) {
     }
     deleteBtn.appendChild(icon("bi-trash3"));
 
-    group.append(downloadBtn, copyBtn, editBtn, deleteBtn);
+    group.append(downloadBtn, copyBtn, codesBtn, editBtn, deleteBtn);
     toolbar.appendChild(group);
     td.appendChild(toolbar);
     tr.appendChild(td);

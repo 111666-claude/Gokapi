@@ -41,4 +41,7 @@ const (
 	UnsupportedFile
 	// ResourceCanNotBeEdited is returned when a resource cannot be edited
 	ResourceCanNotBeEdited
+	// InviteCodeError is returned when a one-time upload invitation code is
+	// missing, invalid, revoked, already used or currently claimed
+	InviteCodeError
 )

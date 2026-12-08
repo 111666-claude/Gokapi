@@ -4,6 +4,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"slices"
 	"strconv"
@@ -234,6 +235,24 @@ var routes = []apiRoute{
 		IsFileRequestApi: true,
 		execution:        apiChunkUnreserve,
 		RequestParser:    &paramChunkUnreserve{},
+	},
+	{
+		Url:           "/uploadrequest/codes/create",
+		ApiPerm:       models.ApiPermManageFileRequests,
+		execution:     apiInviteCodesCreate,
+		RequestParser: &paramInviteCodesCreate{},
+	},
+	{
+		Url:           "/uploadrequest/codes/list",
+		ApiPerm:       models.ApiPermManageFileRequests,
+		execution:     apiInviteCodesList,
+		RequestParser: &paramInviteCodesList{},
+	},
+	{
+		Url:           "/uploadrequest/codes/revoke",
+		ApiPerm:       models.ApiPermManageFileRequests,
+		execution:     apiInviteCodesRevoke,
+		RequestParser: &paramInviteCodesRevoke{},
 	},
 	{
 		Url:           "/logs/delete",
@@ -730,6 +749,7 @@ func (p *paramChunkComplete) ProcessParameter(_ *http.Request) error {
 
 type paramChunkReserve struct {
 	Id           string `header:"id" required:"true"`
+	InviteCode   string `header:"invitecode"`
 	foundHeaders map[string]bool
 }
 
@@ -754,6 +774,7 @@ type paramChunkUploadRequestComplete struct {
 	FileSize      int64  `header:"filesize" required:"true"`
 	ContentType   string `header:"contenttype"`
 	IsNonBlocking bool   `header:"nonblocking"`
+	InviteCode    string `header:"invitecode"`
 	ApiKey        string `header:"apikey" unpublished:"true"` // not published in API documentation
 	FileHeader    chunking.FileHeader
 	foundHeaders  map[string]bool
@@ -821,6 +842,54 @@ type paramURequestListSingle struct {
 func (p *paramURequestListSingle) ProcessParameter(r *http.Request) error {
 	url := parseRequestUrl(r)
 	p.Id = strings.TrimPrefix(url, "/uploadrequest/list/")
+	return nil
+}
+
+// paramInviteCodesCreate creates one or more one-time invitation codes for a
+// file request. The number of randomly generated codes is taken from the
+// "count" header (defaults to 1); alternatively a JSON body
+// {"codes": ["...", "..."]} can supply explicit codes.
+type paramInviteCodesCreate struct {
+	RequestId     string   `header:"id" required:"true"`
+	Count         int      `header:"count"`
+	ExplicitCodes []string `json:"codes"`
+	Request       *http.Request
+	foundHeaders  map[string]bool
+}
+
+func (p *paramInviteCodesCreate) ProcessParameter(r *http.Request) error {
+	p.Request = r
+	if r == nil || r.ContentLength <= 0 {
+		return nil
+	}
+	bodyReader := http.MaxBytesReader(nil, r.Body, 1024*1024)
+	var body struct {
+		Codes []string `json:"codes"`
+	}
+	if err := json.NewDecoder(bodyReader).Decode(&body); err != nil {
+		return fmt.Errorf("invalid JSON body for codes: %w", err)
+	}
+	p.ExplicitCodes = body.Codes
+	return nil
+}
+
+type paramInviteCodesList struct {
+	RequestId    string `header:"id" required:"true"`
+	foundHeaders map[string]bool
+}
+
+func (p *paramInviteCodesList) ProcessParameter(_ *http.Request) error {
+	return nil
+}
+
+type paramInviteCodesRevoke struct {
+	RequestId    string `header:"id" required:"true"`
+	CodeId       string `header:"codeid"`
+	Code         string `header:"code"`
+	foundHeaders map[string]bool
+}
+
+func (p *paramInviteCodesRevoke) ProcessParameter(_ *http.Request) error {
 	return nil
 }
 
